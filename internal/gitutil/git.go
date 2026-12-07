@@ -173,31 +173,60 @@ func (r *Repo) BranchExists(ctx context.Context, branch string) (bool, error) {
 }
 
 func (r *Repo) FileDiffs(ctx context.Context, baseBranch, sourceBranch string) ([]model.FileDiff, error) {
-	patch, err := runGit(ctx, r.WorktreePath, "diff", "--find-renames", "--unified=3", baseBranch+"..."+sourceBranch)
+	output, err := runGit(ctx, r.WorktreePath, "diff", "--raw", "-z", "--patch", "--find-renames", "--unified=3",
+		"--no-color", "--no-ext-diff", "--submodule=short", baseBranch+"..."+sourceBranch, "--")
 	if err != nil {
 		return nil, err
 	}
-
-	patch = strings.TrimSpace(patch)
-	if patch == "" {
+	if output == "" {
 		return nil, nil
 	}
 
-	multi, err := diffpkg.ParseMultiFileDiff([]byte(patch))
-	if err != nil {
-		return nil, fmt.Errorf("parse diff: %w", err)
+	// Git writes exact paths in its NUL-delimited raw records, followed by
+	// patches in the same order. A patch header can quote those same paths.
+	raw, patch, ok := strings.Cut(output, "\x00\x00")
+	const header = "diff --git "
+	if !ok || !strings.HasPrefix(patch, header) {
+		return nil, errors.New("missing patch headers in git diff output")
 	}
-
-	fileDiffs := make([]model.FileDiff, 0, len(multi))
-	for _, fd := range multi {
-		if fd == nil {
-			continue
+	patches := strings.Split(strings.TrimPrefix(patch, header), "\n"+header)
+	files := make([]model.FileDiff, 0, len(patches))
+	fields := strings.Split(raw, "\x00")
+	for i := 0; i < len(fields); i += 2 {
+		status := fields[i][strings.LastIndexByte(fields[i], ' ')+1:]
+		if status == "" || i+1 >= len(fields) {
+			return nil, errors.New("invalid raw git diff record")
 		}
-
-		fileDiffs = append(fileDiffs, convertFileDiff(fd))
+		path := fields[i+1]
+		switch status[0] {
+		case 'A':
+			files = append(files, model.FileDiff{NewPath: path, Status: "added"})
+		case 'D':
+			files = append(files, model.FileDiff{OldPath: path, Status: "deleted"})
+		case 'C', 'R':
+			i++
+			if i+1 >= len(fields) {
+				return nil, errors.New("missing destination path in raw git diff record")
+			}
+			files = append(files, model.FileDiff{OldPath: path, NewPath: fields[i+1], Status: "renamed"})
+		case 'T':
+			// A type change is one raw record and two patches.
+			files = append(files, model.FileDiff{OldPath: path, Status: "deleted"}, model.FileDiff{NewPath: path, Status: "added"})
+		default:
+			files = append(files, model.FileDiff{OldPath: path, NewPath: path, Status: "modified"})
+		}
 	}
-
-	return fileDiffs, nil
+	if len(files) != len(patches) {
+		return nil, errors.New("raw git diff records do not match patch count")
+	}
+	for i := range files {
+		files[i].Patch = header + strings.TrimSuffix(patches[i], "\n")
+		files[i].Hunks, err = parsePatchHunks(patches[i])
+		if err != nil {
+			return nil, fmt.Errorf("parse diff hunks: %w", err)
+		}
+	}
+	return files, nil
 }
 
 func (r *Repo) worktreesForBranch(ctx context.Context, branch string) ([]string, error) {
@@ -293,23 +322,24 @@ func (r *Repo) CleanupSourceWorktree(ctx context.Context, sourceWorktreePath, so
 	return nil
 }
 
-func convertFileDiff(fd *diffpkg.FileDiff) model.FileDiff {
-	result := model.FileDiff{
-		OldPath: normalizeDiffPath(fd.OrigName),
-		NewPath: normalizeDiffPath(fd.NewName),
-		Status:  fileStatus(fd),
-		Patch:   rawFilePatch(fd),
+func parsePatchHunks(patch string) ([]model.Hunk, error) {
+	const hunkHeader = "\n@@ "
+	_, body, ok := strings.Cut(patch, hunkHeader)
+	if !ok {
+		return []model.Hunk{}, nil
 	}
-
-	result.Hunks = make([]model.Hunk, 0, len(fd.Hunks))
-	for _, hunk := range fd.Hunks {
+	hunks, err := diffpkg.ParseHunks([]byte("@@ " + body))
+	if err != nil {
+		return nil, err
+	}
+	result := make([]model.Hunk, 0, len(hunks))
+	for _, hunk := range hunks {
 		if hunk == nil {
 			continue
 		}
-		result.Hunks = append(result.Hunks, convertHunk(hunk))
+		result = append(result, convertHunk(hunk))
 	}
-
-	return result
+	return result, nil
 }
 
 func convertHunk(hunk *diffpkg.Hunk) model.Hunk {
@@ -363,72 +393,6 @@ func convertHunk(hunk *diffpkg.Hunk) model.Hunk {
 	}
 
 	return result
-}
-
-func rawFilePatch(fd *diffpkg.FileDiff) string {
-	var builder strings.Builder
-	oldPath := normalizeDiffPath(fd.OrigName)
-	newPath := normalizeDiffPath(fd.NewName)
-	builder.WriteString(fmt.Sprintf("diff --git a/%s b/%s\n", oldPath, newPath))
-	builder.WriteString(fmt.Sprintf("--- %s\n", displayDiffPath("a/", oldPath)))
-	builder.WriteString(fmt.Sprintf("+++ %s\n", displayDiffPath("b/", newPath)))
-	for _, h := range fd.Hunks {
-		builder.WriteString(formatHunkHeader(h))
-		builder.WriteString(string(h.Body))
-	}
-	return strings.TrimRight(builder.String(), "\n")
-}
-
-func formatHunkHeader(h *diffpkg.Hunk) string {
-	header := fmt.Sprintf("@@ -%s +%s @@", formatHunkRange(int(h.OrigStartLine), int(h.OrigLines)), formatHunkRange(int(h.NewStartLine), int(h.NewLines)))
-	if strings.TrimSpace(h.Section) != "" {
-		header += " " + strings.TrimSpace(h.Section)
-	}
-	return header + "\n"
-}
-
-func formatHunkRange(start, lines int) string {
-	switch lines {
-	case 0:
-		return fmt.Sprintf("%d,0", start)
-	case 1:
-		return fmt.Sprintf("%d", start)
-	default:
-		return fmt.Sprintf("%d,%d", start, lines)
-	}
-}
-
-func fileStatus(fd *diffpkg.FileDiff) string {
-	oldPath := normalizeDiffPath(fd.OrigName)
-	newPath := normalizeDiffPath(fd.NewName)
-
-	switch {
-	case oldPath == "" && newPath != "":
-		return "added"
-	case oldPath != "" && newPath == "":
-		return "deleted"
-	case oldPath != "" && newPath != "" && oldPath != newPath:
-		return "renamed"
-	default:
-		return "modified"
-	}
-}
-
-func normalizeDiffPath(path string) string {
-	path = strings.TrimSpace(path)
-	path = strings.TrimPrefix(path, "a/")
-	path = strings.TrimPrefix(path, "b/")
-	if path == "/dev/null" {
-		return ""
-	}
-	return path
-}
-
-func displayDiffPath(prefix, path string) string {
-	if path == "" {
-		return "/dev/null"
-	}
-	return prefix + path
 }
 
 func runGit(ctx context.Context, dir string, args ...string) (string, error) {
