@@ -69,6 +69,17 @@ func TestFileDiffsPreservesGitPathsAndPatches(t *testing.T) {
 	git("add", "--all")
 	git("commit", "-m", "feature")
 
+	patch := git("-c", "core.quotePath=true", "diff", "--src-prefix=a/", "--dst-prefix=b/", "--find-renames", "--unified=3", "main...feature", "--")
+	wantPatch := make([]string, 0)
+	for line := range strings.SplitSeq(strings.TrimSuffix(patch, "\n"), "\n") {
+		if !strings.HasPrefix(line, "index ") {
+			wantPatch = append(wantPatch, line)
+		}
+	}
+	git("config", "diff.noprefix", "true")
+	git("config", "core.quotePath", "false")
+	git("config", "core.abbrev", "12")
+
 	repo := &Repo{WorktreePath: dir}
 	files, err := repo.FileDiffs(ctx, "main", "feature")
 	if err != nil {
@@ -114,7 +125,7 @@ func TestFileDiffsPreservesGitPathsAndPatches(t *testing.T) {
 	for _, file := range files {
 		patches = append(patches, file.Patch)
 	}
-	if got, want := strings.Join(patches, "\n"), strings.TrimSuffix(git("diff", "--find-renames", "--unified=3", "main...feature", "--"), "\n"); got != want {
+	if got, want := strings.Join(patches, "\n"), strings.Join(wantPatch, "\n"); got != want {
 		t.Errorf("joined patches = %q, want %q", got, want)
 	}
 	if files, err := repo.FileDiffs(ctx, "main", "main"); len(files) != 0 || err != nil {

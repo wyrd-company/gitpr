@@ -173,8 +173,9 @@ func (r *Repo) BranchExists(ctx context.Context, branch string) (bool, error) {
 }
 
 func (r *Repo) FileDiffs(ctx context.Context, baseBranch, sourceBranch string) ([]model.FileDiff, error) {
-	output, err := runGit(ctx, r.WorktreePath, "diff", "--raw", "-z", "--patch", "--find-renames", "--unified=3",
-		"--no-color", "--no-ext-diff", "--submodule=short", baseBranch+"..."+sourceBranch, "--")
+	output, err := runGit(ctx, r.WorktreePath, "-c", "core.quotePath=true", "diff", "--raw", "-z", "--patch",
+		"--find-renames", "--unified=3", "--src-prefix=a/", "--dst-prefix=b/", "--no-color", "--no-ext-diff",
+		"--submodule=short", baseBranch+"..."+sourceBranch, "--")
 	if err != nil {
 		return nil, err
 	}
@@ -219,9 +220,14 @@ func (r *Repo) FileDiffs(ctx context.Context, baseBranch, sourceBranch string) (
 	if len(files) != len(patches) {
 		return nil, errors.New("raw git diff records do not match patch count")
 	}
-	for i := range files {
-		files[i].Patch = header + strings.TrimSuffix(patches[i], "\n")
-		files[i].Hunks, err = parsePatchHunks(patches[i])
+	for i, filePatch := range patches {
+		// Blob IDs can change after rebasing over edits outside the patch's hunks.
+		if index := strings.Index(filePatch, "\nindex "); index >= 0 {
+			_, rest, _ := strings.Cut(filePatch[index+1:], "\n")
+			filePatch = filePatch[:index] + "\n" + rest
+		}
+		files[i].Patch = header + strings.TrimSuffix(filePatch, "\n")
+		files[i].Hunks, err = parsePatchHunks(filePatch)
 		if err != nil {
 			return nil, fmt.Errorf("parse diff hunks: %w", err)
 		}

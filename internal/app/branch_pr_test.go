@@ -164,6 +164,45 @@ func TestReviewPRReportsLatestEventInterdiffWithoutPersisting(t *testing.T) {
 	}
 }
 
+func TestReviewPRInterdiffIgnoresDistantBaseEdit(t *testing.T) {
+	ctx := context.Background()
+	repoPath, service := newBranchService(t)
+	middle := strings.Repeat("context\n", 30)
+	testGit(t, repoPath, "checkout", "main")
+	writeTestFile(t, repoPath, "wide.txt", "first\n"+middle+"last\n")
+	testGit(t, repoPath, "add", "wide.txt")
+	testGit(t, repoPath, "commit", "-m", "add wide file")
+	testGit(t, repoPath, "checkout", "-b", "interdiff")
+	writeTestFile(t, repoPath, "wide.txt", "source edit\n"+middle+"last\n")
+	testGit(t, repoPath, "commit", "-am", "edit first line")
+	pr, _, err := service.CreatePR(ctx, CreatePRRequest{Title: "Interdiff", Worktree: repoPath, BaseBranch: "main"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	initial, err := service.ReviewPR(ctx, pr.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	heads := ExpectedHeads{Source: initial.Basis.SourceHeadSHA, Base: initial.Basis.BaseHeadSHA}
+	if _, _, err := service.RejectPR(ctx, pr.ID, &heads); err != nil {
+		t.Fatal(err)
+	}
+
+	testGit(t, repoPath, "checkout", "main")
+	writeTestFile(t, repoPath, "wide.txt", "first\n"+middle+"base edit\n")
+	testGit(t, repoPath, "commit", "-am", "edit last line")
+	testGit(t, repoPath, "checkout", "interdiff")
+	testGit(t, repoPath, "rebase", "main")
+
+	report, err := service.ReviewPR(ctx, pr.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if report.LatestEvent == nil || len(report.Diff) != 1 || len(report.Interdiff) != 0 {
+		t.Fatalf("after a distant base edit, got %d diff files and interdiff %+v with review event %+v", len(report.Diff), report.Interdiff, report.LatestEvent)
+	}
+}
+
 func TestCreatePRConfigFailureDoesNotPersistRecord(t *testing.T) {
 	repoPath, service := newBranchService(t)
 	tree := testGit(t, repoPath, "rev-parse", "HEAD^{tree}")
