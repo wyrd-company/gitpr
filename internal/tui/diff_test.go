@@ -174,6 +174,22 @@ func TestDiffViewportFitsAfterResize(t *testing.T) {
 	}
 }
 
+func TestDiffKeepsGraphemesIntactWhenWrappingAndTruncating(t *testing.T) {
+	report := constructedReview()
+	report.Diff[0].Hunks[0].Lines[2].Content = "界e\u0301👩‍💻"
+	m := &Model{width: 17, height: 12, screen: diffScreen, review: &report, infoMessage: "Review notes: 界e\u0301👩‍💻"}
+
+	wrapped := strings.Join(m.diffLines(), "\n")
+	if !strings.Contains(wrapped, "   11 +界e\u0301\n👩‍💻") {
+		t.Fatalf("wrapped diff did not keep graphemes intact:\n%s", wrapped)
+	}
+
+	view := m.View().Content
+	if !strings.Contains(view, "\nReview notes: 界…\n") {
+		t.Fatalf("truncated footer did not keep the wide character and ellipsis:\n%s", view)
+	}
+}
+
 func TestReviewResponseAfterLeavingRecordIsIgnored(t *testing.T) {
 	report := constructedReview()
 	m := &Model{screen: listScreen}
