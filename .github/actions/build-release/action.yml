@@ -9,12 +9,20 @@ inputs:
     required: true
   rehearsal:
     description: >-
-      true when the release chain's rehearsal builds the archive from a commit with no version tag, which reads the version from the commit's docs/user/docs.yml instead of the release tag.
+      true when the release chain's rehearsal builds the archive from a commit with no version tag, which reads the version from the commit's docs/user/docs.yml, parsed with yq, instead of the release tag.
     required: false
     default: "false"
 runs:
   using: composite
   steps:
+    # The chain's pinned yq, checked against its SHA-256 digest, for the
+    # rehearsal's version only: a release reads its tag. Linux runners only;
+    # every build of this repository runs on one.
+    - name: Install yq
+      if: inputs.rehearsal == 'true'
+      uses: ./.github/actions/intentional-release/install
+      with:
+        yq: "true"
     - name: Choose the target and read the version
       id: choose
       shell: bash
@@ -39,7 +47,9 @@ runs:
         # disagree with it on a version commit that is not tagged yet.
         case "$REHEARSAL" in
           true)
-            version="$(awk '$1 == "gitpr:" {product = 1; next} product && /^  [^ ]/ {product = 0} product && $1 == "version:" {print $2; exit}' docs/user/docs.yml)"
+            # A YAML parser reads the value as Intentional does, so a quoted
+            # version reads the same.
+            version="$(yq -e '.products.gitpr.version' docs/user/docs.yml)"
             ;;
           false)
             test "$GITHUB_REF_TYPE" = tag
