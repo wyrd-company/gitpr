@@ -22,20 +22,19 @@ entirely in bare `X.Y.Z` Git tags (no `v` prefix).
 - `intentional add` records an intent for the next release
 - `intentional status` / `intentional plan` show pending intents and the
   computed next version
-- `intentional apply` writes the changelog and consumes intents; the harness
-  commits the result
-- `intentional tag` creates the annotated release tag after that commit lands
+- When CI succeeds for a push to `main`, Intentional Release's `version.yml`
+  applies the pending intents, commits the version and creates the release tag
+  (`intentional apply` and `intentional tag`, run by the release chain)
 
-Pushing the resulting tag triggers `.github/workflows/release.yml`. The docs
-unit's tag (`gitpr-docs@<version>`) can point at the same commit, so the
-workflow builds the pushed tag by name. To rebuild a release, run the workflow
-by hand with the `tag` input; then run `Publish to wyrd.foo` with that tag as
-`ref`, because only tag-push release runs trigger it.
-
-The release workflow automatically bumps the `gitpr` formula in the
-`wyrd-company/homebrew-tools` tap. GoReleaser generates GitHub release notes
-as a commit list. After the workflow succeeds, edit the release notes manually
-when they need to lead with a specific story.
+The release chain (`.github/workflows/version.yml`, `release.yml`, `smoke.yml`,
+`publish-*.yml`) then builds each archive with `.github/actions/build-release`
+(GoReleaser builds the binary; the action archives it), smoke tests it on its
+native runner with `.github/actions/smoke-release`, creates the GitHub Release
+and updates the `gitpr` formula in the `wyrd-company/homebrew-tools` tap with
+`.github/actions/homebrew-formula`. `rehearse.yml` runs the same builds and
+smoke tests on every pull request, push to `main` and week. The release notes
+come from `CHANGELOG.md`. The docs unit's tag (`gitpr-docs@<version>`) can point
+at the same commit as the release tag.
 
 Separately, [`tagver`](https://github.com/wyrd-company/tagver) stamps the
 currently tagged version into `gitpr --version` at build time:
@@ -47,33 +46,16 @@ task version:json
 
 ### Recover Homebrew publication
 
-The GitHub release can succeed before the tap checkout or push fails. Recover
-the formula directly from that release's `checksums.txt`, using a trusted
-product checkout and the tap's existing authorized SSH credentials. This leaves
-the published release and archives unchanged.
-
-```bash
-release_version=1.2.3
-mkdir -p .tmp/homebrew-recovery
-gh release download "$release_version" --repo wyrd-company/gitpr \
-  --pattern checksums.txt --dir .tmp/homebrew-recovery
-git clone git@github.com:wyrd-company/homebrew-tools.git .tmp/homebrew-recovery/tap
-bash scripts/publish-homebrew-tap.sh .tmp/homebrew-recovery/checksums.txt \
-  .tmp/homebrew-recovery/tap "$release_version"
-```
-
-If the push fails, repeat the publisher command in the same checkout after the
-failure is resolved. It pushes any retained formula commit even when rendering
-stages no further change. A fresh tap checkout also supports recovery from the
-same published checksums; neither route requires running GoReleaser again.
+Use Retry on the release's Intentional Release check: it runs the failed
+`publish-homebrew.yml` step again from the staged release files.
 
 ## Publishing docs
 
 The public docs live in `docs/user/` and publish to wyrd.foo. The
-`Publish to wyrd.foo` workflow runs after each successful `release` workflow run
-for a code tag (`<version>`), when a docs tag (`gitpr-docs@<version>`) is
-pushed, and on a manual run with the tag or commit as `ref`. A push to `main`
-does not publish. A docs-only fix is a `gitpr-docs` intent: it releases the
+`Publish to wyrd.foo` workflow is a release hook of the release chain: it runs
+as a step of each release that carries the code unit (`<version>`) or the docs
+unit (`gitpr-docs@<version>`), at that unit's tag, and on a manual run with the
+tag or commit as `ref`. A push to `main` does not publish. A docs-only fix is a `gitpr-docs` intent: it releases the
 docs unit on its own.
 
 ## Installation

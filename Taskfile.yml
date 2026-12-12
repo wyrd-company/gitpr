@@ -78,16 +78,16 @@ tasks:
     silent: true
 
   release:check:
-    desc: Validate GoReleaser and Homebrew publication
+    desc: Validate the GoReleaser build and the Homebrew formula
     cmds:
       - goreleaser check
-      - bash -n scripts/render-homebrew-formula.sh scripts/publish-homebrew-tap.sh scripts/test-homebrew.sh
+      - bash -n scripts/render-homebrew-formula.sh scripts/test-homebrew.sh
       - bash scripts/test-homebrew.sh
 
   release:snapshot:
-    desc: Build snapshot release artifacts into ./dist
+    desc: Build snapshot binaries into ./dist (the release chain archives them)
     cmds:
-      - goreleaser release --snapshot --clean
+      - GITPR_VERSION=0.0.0-snapshot goreleaser build --snapshot --clean --skip=before
 
   uat:
     desc: Show UAT tasks
