@@ -1,0 +1,24 @@
+name: Verify the dispatch with Intentional Release
+description: >-
+  Asks Intentional Release whether this run may do the step it was started for. Make it the first step of each job that does a step's work, after the checkout, and do the work only when the output answer is run.
+inputs:
+  release:
+    description: The release's version tag, from the dispatch input release.
+    required: true
+  step:
+    description: The step this run was started for, from the dispatch input step.
+    required: true
+  token:
+    description: A token that can read the commit's checks, to link the Intentional Release check when the step must run again.
+    required: false
+    default: ${{ github.token }}
+  service:
+    description: Intentional Release's URL.
+    required: false
+    default: "https://release.intentional.foo"
+outputs:
+  answer:
+    description: run when this run matches the step's recorded dispatch and can do its work; stop when it must end without doing it.
+runs:
+  using: node24
+  main: index.mjs
