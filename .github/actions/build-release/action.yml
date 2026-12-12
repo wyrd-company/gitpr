@@ -1,0 +1,106 @@
+name: Build gitpr's release archive
+description: Builds gitpr with GoReleaser for one target and archives it under the name the Homebrew formula and users already download.
+inputs:
+  target:
+    description: The build's name, such as linux_x86_64 or windows_arm64, as <os>_<architecture>.
+    required: true
+  output-directory:
+    description: The folder to write the release archive to.
+    required: true
+  rehearsal:
+    description: >-
+      true when the release chain's rehearsal builds the archive from a commit with no version tag, which reads the version from the commit's docs/user/docs.yml instead of the release tag.
+    required: false
+    default: "false"
+runs:
+  using: composite
+  steps:
+    - name: Choose the target and read the version
+      id: choose
+      shell: bash
+      env:
+        TARGET: ${{ inputs.target }}
+        REHEARSAL: ${{ inputs.rehearsal }}
+      run: |
+        set -euo pipefail
+        case "$TARGET" in
+          linux_x86_64) goos=linux; goarch=amd64; format=tar.gz; executable=gitpr ;;
+          linux_arm64) goos=linux; goarch=arm64; format=tar.gz; executable=gitpr ;;
+          darwin_x86_64) goos=darwin; goarch=amd64; format=tar.gz; executable=gitpr ;;
+          darwin_arm64) goos=darwin; goarch=arm64; format=tar.gz; executable=gitpr ;;
+          windows_x86_64) goos=windows; goarch=amd64; format=zip; executable=gitpr.exe ;;
+          windows_arm64) goos=windows; goarch=arm64; format=zip; executable=gitpr.exe ;;
+          *) echo "::error::No gitpr release archive for $TARGET."; exit 1 ;;
+        esac
+        # The release is built at its version tag, which is the version. A
+        # rehearsal has no tag, so it reads the version the commit's manifests
+        # carry: the committed projection of the gitpr release unit, which the
+        # rehearsal's smoke test is also given. Reading the last tag would
+        # disagree with it on a version commit that is not tagged yet.
+        case "$REHEARSAL" in
+          true)
+            version="$(awk '$1 == "gitpr:" {product = 1; next} product && /^  [^ ]/ {product = 0} product && $1 == "version:" {print $2; exit}' docs/user/docs.yml)"
+            ;;
+          false)
+            test "$GITHUB_REF_TYPE" = tag
+            version="$GITHUB_REF_NAME"
+            ;;
+          *) echo "::error::rehearsal must be true or false, not '$REHEARSAL'."; exit 1 ;;
+        esac
+        if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+          echo "::error::'$version' is not a version of gitpr."
+          exit 1
+        fi
+        {
+          printf 'goos=%s\ngoarch=%s\nformat=%s\nexecutable=%s\nversion=%s\n' "$goos" "$goarch" "$format" "$executable" "$version"
+        } >>"$GITHUB_OUTPUT"
+    - name: Set up Go
+      uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+      with:
+        go-version-file: go.mod
+        cache: true
+        cache-dependency-path: go.sum
+    - name: Install GoReleaser
+      uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
+      with:
+        distribution: goreleaser
+        version: "~> v2"
+        install-only: true
+    - name: Build the binary with GoReleaser
+      id: build
+      shell: bash
+      env:
+        GOOS: ${{ steps.choose.outputs.goos }}
+        GOARCH: ${{ steps.choose.outputs.goarch }}
+        GITPR_VERSION: ${{ steps.choose.outputs.version }}
+        # GoReleaser reads the tag at HEAD even with --snapshot, and refuses a
+        # docs unit tag (gitpr-docs@0.1.2) it finds there. Name the version.
+        GORELEASER_CURRENT_TAG: ${{ steps.choose.outputs.version }}
+        EXECUTABLE: ${{ steps.choose.outputs.executable }}
+        RUNNER_WORK: ${{ runner.temp }}
+      run: |
+        set -euo pipefail
+        binary="$RUNNER_WORK/gitpr-build/$EXECUTABLE"
+        mkdir -p "$(dirname "$binary")"
+        # GoReleaser builds only: the release chain creates the GitHub
+        # Release. --snapshot makes it take the version from GITPR_VERSION
+        # (see snapshot.version_template in .goreleaser.yaml) and not from the
+        # tags at HEAD, where a release's version tag and its docs unit tag
+        # both point, and a rehearsal's commit has none. --skip=before keeps
+        # go mod tidy from changing the tree.
+        goreleaser build --single-target --snapshot --clean --skip=before --output "$binary"
+        echo "binary=$binary" >>"$GITHUB_OUTPUT"
+    - name: Assemble the release archive
+      shell: bash
+      env:
+        VERSION: ${{ steps.choose.outputs.version }}
+        TARGET: ${{ inputs.target }}
+        FORMAT: ${{ steps.choose.outputs.format }}
+        BINARY: ${{ steps.build.outputs.binary }}
+        OUTPUT: ${{ inputs.output-directory }}
+      run: |
+        set -euo pipefail
+        mkdir -p "$OUTPUT"
+        SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)" python3 .github/actions/build-release/package.py \
+          --binary "$BINARY" --format "$FORMAT" \
+          --output "$OUTPUT/gitpr_${VERSION}_${TARGET}.${FORMAT}"

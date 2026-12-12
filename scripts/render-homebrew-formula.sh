@@ -6,9 +6,12 @@
 set -euo pipefail
 
 version="${1:?version is required}"
-checksums="${2:?GoReleaser checksums file is required}"
+checksums="${2:?checksums file is required}"
 output="${3:?output path is required}"
-base_url="https://github.com/wyrd-company/gitpr/releases/download/$version"
+# The tag of the GitHub Release the archives are downloaded from; the version
+# unless the release chain names a different one.
+release="${4:-$version}"
+base_url="https://github.com/wyrd-company/gitpr/releases/download/$release"
 
 sha_for() {
   local filename="gitpr_${version}_$1.tar.gz"

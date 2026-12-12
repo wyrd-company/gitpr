@@ -1,0 +1,47 @@
+name: Smoke test gitpr's staged release archive
+description: Runs the gitpr binary the release chain extracted from its archive, on its native runner.
+inputs:
+  target:
+    description: The build's name, such as linux_x86_64, as <os>_<architecture>.
+    required: true
+  version:
+    description: The version the staged binary must report.
+    required: true
+  files-directory:
+    description: The folder holding the release's checked files.
+    required: true
+  archive-directory:
+    description: The folder the release chain extracted the build's archive into.
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Exercise gitpr
+      shell: bash
+      env:
+        TARGET: ${{ inputs.target }}
+        VERSION: ${{ inputs.version }}
+        ARCHIVE: ${{ inputs.archive-directory }}
+      run: |
+        set -euo pipefail
+        if [[ "${RUNNER_OS:-}" == Windows ]]; then
+          ARCHIVE="$(cygpath -u "$ARCHIVE")"
+        fi
+        binary=gitpr
+        if [[ "$TARGET" == windows_* ]]; then
+          binary=gitpr.exe
+        fi
+        # The archive holds the binary, README.md and CHANGELOG.md, flat.
+        for file in "$binary" README.md CHANGELOG.md; do
+          test -f "$ARCHIVE/$file" || { echo "::error::The archive for $TARGET has no $file."; exit 1; }
+        done
+        executable="$ARCHIVE/$binary"
+        chmod +x "$executable" 2>/dev/null || true
+        # What the formula's test asserts, exactly: --version names the version.
+        test "$("$executable" --version)" = "gitpr version $VERSION"
+        "$executable" --help | grep -F -- 'Review local git worktree branches as lightweight PRs'
+        # A working binary reads a repository: an empty one has no pull requests.
+        work="$(mktemp -d)"
+        git -C "$work" init --quiet
+        git -C "$work" -c user.name=smoke -c user.email=smoke@example.invalid commit --quiet --allow-empty -m smoke
+        (cd "$work" && "$executable" list)
