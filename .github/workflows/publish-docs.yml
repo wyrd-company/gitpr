@@ -1,20 +1,20 @@
 name: Publish to wyrd.foo
 
-# Publishes docs/user and the release data to wyrd.foo after each successful
-# run of the release workflow (the code unit, gitpr), when a docs unit tag
-# (gitpr-docs@{version}) is pushed, and on a manual run. A plain push to main
-# does not publish. The code unit follows the release workflow instead of the
-# tag push on its own: wyrd.foo reads the GitHub Release of the tag, and
-# GoReleaser creates it.
+# Publishes docs/user and the release data to wyrd.foo. Two release hooks of the
+# release chain call it (run-product-page.yml for each release of the code
+# unit, gitpr, and run-docs.yml for each release of the docs unit, gitpr-docs),
+# at that unit's version tag, once the GitHub Release is public. The code unit
+# publishes the product page from the GitHub Release of its tag, so its hook
+# follows the github-release target. A plain push to main does not publish. Run
+# it by hand with a tag or commit as ref, or with dry-run to compute and commit
+# into a clone of wyrd.foo without pushing.
 on:
-  workflow_run:
-    workflows:
-      - release
-    types:
-      - completed
-  push:
-    tags:
-      - "gitpr-docs@*"
+  workflow_call:
+    secrets:
+      WYRD_TOOLS_DOCS_PUBLISHER_APP_ID:
+        required: true
+      WYRD_TOOLS_DOCS_PUBLISHER_PRIVATE_KEY:
+        required: true
   workflow_dispatch:
     inputs:
       ref:
@@ -33,22 +33,24 @@ on:
       feature-reason:
         description: For example "New MCP server"; default "New release"
         default: ""
+      dry-run:
+        description: Compute and commit into a clone of wyrd.foo, without pushing
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 jobs:
   publish:
-    if: >-
-      github.event_name != 'workflow_run' ||
-      (github.event.workflow_run.conclusion == 'success' &&
-      github.event.workflow_run.event == 'push' &&
-      github.event.workflow_run.head_repository.full_name == github.repository)
     uses: wyrd-company/wyrd.foo/.github/workflows/publish-docs.yml@v2
     with:
-      ref: ${{ inputs.ref || github.event.workflow_run.head_branch || github.ref_name }}
+      ref: ${{ inputs.ref || github.ref_name }}
       feature: ${{ inputs.feature || false }}
       feature-product: ${{ inputs.feature-product || '' }}
       feature-days: ${{ inputs.feature-days || '14' }}
       feature-reason: ${{ inputs.feature-reason || '' }}
-    secrets: inherit
+      dry-run: ${{ inputs.dry-run || false }}
+    secrets:
+      WYRD_TOOLS_DOCS_PUBLISHER_APP_ID: ${{ secrets.WYRD_TOOLS_DOCS_PUBLISHER_APP_ID }}
+      WYRD_TOOLS_DOCS_PUBLISHER_PRIVATE_KEY: ${{ secrets.WYRD_TOOLS_DOCS_PUBLISHER_PRIVATE_KEY }}
