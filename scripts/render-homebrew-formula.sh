@@ -11,7 +11,11 @@ output="${3:?output path is required}"
 # The tag of the GitHub Release the archives are downloaded from; the version
 # unless the release chain names a different one.
 release="${4:-$version}"
-base_url="https://github.com/wyrd-company/gitpr/releases/download/$release"
+# The repository the archives are downloaded from. The release chain's Homebrew
+# smoke test accepts only URLs under the repository it runs in, so a copy of
+# this repository renders its own URLs.
+repository_url="${GITHUB_SERVER_URL:-https://github.com}/${GITHUB_REPOSITORY:-wyrd-company/gitpr}"
+base_url="$repository_url/releases/download/$release"
 
 sha_for() {
   local filename="gitpr_${version}_$1.tar.gz"
@@ -32,7 +36,7 @@ linux_intel="$(sha_for linux_x86_64)"
 cat > "$output" <<FORMULA
 class Gitpr < Formula
   desc "Review local git worktree branches as lightweight PRs"
-  homepage "https://github.com/wyrd-company/gitpr"
+  homepage "$repository_url"
 
   on_macos do
     on_arm do

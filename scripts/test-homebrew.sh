@@ -18,7 +18,10 @@ done
   sha256sum ./*.tar.gz | sed 's|  ./|  |' > "$checksums"
 )
 
-bash "$root/scripts/render-homebrew-formula.sh" "$version" "$checksums" "$temporary/gitpr.rb"
+# The defaults name the repository this script lives in, whatever the
+# environment of the caller.
+env -u GITHUB_SERVER_URL -u GITHUB_REPOSITORY \
+  bash "$root/scripts/render-homebrew-formula.sh" "$version" "$checksums" "$temporary/gitpr.rb"
 awk '/^[[:space:]]*url / {url=$2} /^[[:space:]]*sha256 / {print url, $2}' \
   "$temporary/gitpr.rb" > "$temporary/mapping"
 while read -r digest filename; do
@@ -35,6 +38,23 @@ if grep -q '^[[:space:]]*version ' "$temporary/gitpr.rb"; then
 fi
 grep -Fq 'shell_output("#{bin}/gitpr --version")' "$temporary/gitpr.rb"
 echo "PASS platform URL/checksum mapping and version smoke test"
+
+# A copy of the repository renders URLs under its own repository and the
+# release tag the chain names, as the chain's Homebrew smoke test requires.
+GITHUB_SERVER_URL=https://github.com GITHUB_REPOSITORY=example-owner/gitpr-copy \
+  bash "$root/scripts/render-homebrew-formula.sh" "$version" "$checksums" "$temporary/copy.rb" "staging-$version"
+awk '/^[[:space:]]*url / {print $2}' "$temporary/copy.rb" > "$temporary/copy-urls"
+[[ "$(wc -l < "$temporary/copy-urls")" -eq 4 ]]
+if grep -v '^"https://github.com/example-owner/gitpr-copy/releases/download/staging-1.2.3/gitpr_1.2.3_' "$temporary/copy-urls"; then
+  echo "FAIL copy URL is not under the copy's repository and release tag" >&2
+  exit 1
+fi
+grep -Fq 'homepage "https://github.com/example-owner/gitpr-copy"' "$temporary/copy.rb"
+if grep -q 'wyrd-company' "$temporary/copy.rb"; then
+  echo "FAIL copy formula names wyrd-company" >&2
+  exit 1
+fi
+echo "PASS a copy renders its own repository's URLs"
 
 # Missing or corrupt inputs must fail before replacing the existing output.
 for fault in missing corrupt; do
