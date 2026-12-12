@@ -18,7 +18,10 @@ done
   sha256sum ./*.tar.gz | sed 's|  ./|  |' > "$checksums"
 )
 
-bash "$root/scripts/render-homebrew-formula.sh" "$version" "$checksums" "$temporary/gitpr.rb"
+# The defaults name the repository this script lives in, whatever the
+# environment of the caller.
+env -u GITHUB_SERVER_URL -u GITHUB_REPOSITORY \
+  bash "$root/scripts/render-homebrew-formula.sh" "$version" "$checksums" "$temporary/gitpr.rb"
 awk '/^[[:space:]]*url / {url=$2} /^[[:space:]]*sha256 / {print url, $2}' \
   "$temporary/gitpr.rb" > "$temporary/mapping"
 while read -r digest filename; do
@@ -36,6 +39,23 @@ fi
 grep -Fq 'shell_output("#{bin}/gitpr --version")' "$temporary/gitpr.rb"
 echo "PASS platform URL/checksum mapping and version smoke test"
 
+# A copy of the repository renders URLs under its own repository and the
+# release tag the chain names, as the chain's Homebrew smoke test requires.
+GITHUB_SERVER_URL=https://github.com GITHUB_REPOSITORY=example-owner/gitpr-copy \
+  bash "$root/scripts/render-homebrew-formula.sh" "$version" "$checksums" "$temporary/copy.rb" "staging-$version"
+awk '/^[[:space:]]*url / {print $2}' "$temporary/copy.rb" > "$temporary/copy-urls"
+[[ "$(wc -l < "$temporary/copy-urls")" -eq 4 ]]
+if grep -v '^"https://github.com/example-owner/gitpr-copy/releases/download/staging-1.2.3/gitpr_1.2.3_' "$temporary/copy-urls"; then
+  echo "FAIL copy URL is not under the copy's repository and release tag" >&2
+  exit 1
+fi
+grep -Fq 'homepage "https://github.com/example-owner/gitpr-copy"' "$temporary/copy.rb"
+if grep -q 'wyrd-company' "$temporary/copy.rb"; then
+  echo "FAIL copy formula names wyrd-company" >&2
+  exit 1
+fi
+echo "PASS a copy renders its own repository's URLs"
+
 # Missing or corrupt inputs must fail before replacing the existing output.
 for fault in missing corrupt; do
   if [[ "$fault" == missing ]]; then
@@ -52,46 +72,4 @@ for fault in missing corrupt; do
   [[ "$(cat "$temporary/output.rb")" == sentinel ]]
   grep -q 'Missing or invalid checksum' "$temporary/error"
   echo "PASS $fault checksum rejects before replacing output"
-done
-
-# Exercise real Git publication against a disposable local remote, including replay.
-git init --quiet --bare --initial-branch=main "$temporary/remote.git"
-git clone --quiet "$temporary/remote.git" "$temporary/tap"
-bash "$root/scripts/publish-homebrew-tap.sh" "$checksums" "$temporary/tap" "$version"
-first="$(git -C "$temporary/remote.git" rev-parse main)"
-bash "$root/scripts/publish-homebrew-tap.sh" "$checksums" "$temporary/tap" "$version"
-[[ "$(git -C "$temporary/remote.git" rev-parse main)" == "$first" ]]
-git -C "$temporary/remote.git" show main:Formula/gitpr.rb > "$temporary/published.rb"
-cmp "$temporary/gitpr.rb" "$temporary/published.rb"
-echo "PASS publisher writes main and unchanged replay creates no commit"
-
-for recovery in retained fresh; do
-  remote="$temporary/recovery-$recovery.git"
-  tap="$temporary/recovery-$recovery"
-  git init --quiet --bare --initial-branch=main "$remote"
-  git clone --quiet "$remote" "$tap"
-  cat > "$remote/hooks/pre-receive" <<'REJECT_PUSH'
-#!/usr/bin/env bash
-echo "synthetic publication outage" >&2
-exit 1
-REJECT_PUSH
-  chmod +x "$remote/hooks/pre-receive"
-  if bash "$root/scripts/publish-homebrew-tap.sh" "$checksums" "$tap" "$version" \
-    > "$temporary/rejected-push" 2>&1; then
-    echo "FAIL $recovery recovery: rejected push reported success" >&2
-    exit 1
-  fi
-  grep -q 'synthetic publication outage' "$temporary/rejected-push"
-  rm "$remote/hooks/pre-receive"
-  if [[ "$recovery" == fresh ]]; then
-    tap="$temporary/fresh-recovery-checkout"
-    git clone --quiet "$remote" "$tap"
-  fi
-  bash "$root/scripts/publish-homebrew-tap.sh" "$checksums" "$tap" "$version"
-  if ! git -C "$remote" show main:Formula/gitpr.rb > "$temporary/recovered.rb" 2>/dev/null || \
-    ! cmp -s "$temporary/gitpr.rb" "$temporary/recovered.rb"; then
-    echo "FAIL $recovery publication recovery did not update main" >&2
-    exit 1
-  fi
-  echo "PASS $recovery checkout recovers publication from release checksums"
 done

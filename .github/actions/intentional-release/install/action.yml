@@ -1,0 +1,39 @@
+name: Install Intentional
+description: >-
+  Installs the Intentional release this template pins, checked against the SHA-256 digest the template records for it, and puts it on PATH. With yq set to true, installs the pinned yq the same way. Runs on Linux.
+inputs:
+  yq:
+    description: true to install the pinned yq as well, which version.yml reads workflow files with when it checks the release hooks.
+    required: false
+    default: "false"
+runs:
+  using: composite
+  steps:
+    - uses: wyrd-company/intentional-cli@79fd1a3a9eed9c38f1dce347f91c2f651b6f4316
+      with:
+        command: none
+        intentional-version: "0.6.3"
+        archive-sha256: ${{ runner.arch == 'ARM64' && '2729ed2ede1cace65294180f45a64d5f1a49770c2d37302f855eb1a6d72281fd' || '52d5217eabdc2963bccdf80d54e4b939e21d8bf572eff4d29a7fcb180a9af48d' }}
+    - name: Install yq 4.54.3
+      if: inputs.yq == 'true'
+      shell: bash
+      env:
+        YQ_VERSION: "4.54.3"
+        YQ_SHA256_X86_64: "129534601871538efe0ba4c5e62a34fb1d5f469bcb975c4fddeb467d82974973"
+        YQ_SHA256_ARM64: "89f69310b61b68d1245065a1241d1fc843f7a36cd6103ffd77ad987613bd1b67"
+      run: |
+        set -euo pipefail
+        case "$(uname -s)-$(uname -m)" in
+          Linux-x86_64) asset=yq_linux_amd64; digest="$YQ_SHA256_X86_64" ;;
+          Linux-aarch64 | Linux-arm64) asset=yq_linux_arm64; digest="$YQ_SHA256_ARM64" ;;
+          *) echo "::error::yq is installed on Linux x86_64 or arm64 runners only."; exit 1 ;;
+        esac
+        directory="$RUNNER_TEMP/yq-$YQ_VERSION"
+        mkdir -p "$directory"
+        curl --fail --silent --show-error --location --proto '=https' --tlsv1.2 \
+          --retry 5 --retry-all-errors --connect-timeout 20 --max-time 300 --retry-max-time 120 --output "$directory/yq" \
+          "https://github.com/mikefarah/yq/releases/download/v$YQ_VERSION/$asset"
+        echo "$digest  $directory/yq" | sha256sum --check --strict
+        chmod +x "$directory/yq"
+        echo "$directory" >> "$GITHUB_PATH"
+        "$directory/yq" --version
