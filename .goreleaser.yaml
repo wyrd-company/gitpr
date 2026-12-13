@@ -3,10 +3,10 @@ version: 2
 project_name: gitpr
 
 # GoReleaser only builds the binary: .github/actions/build-release runs
-# `goreleaser build --single-target` for each build of the release chain, which
-# archives the binary, creates the GitHub Release, writes the checksums and
-# updates the Homebrew formula. There is deliberately no archive, checksum or
-# release section here, so GoReleaser cannot create a release.
+# `goreleaser build --single-target` for each build of the release chain and
+# archives the binary. The chain then writes SHA256SUMS, creates the GitHub
+# Release and updates the Homebrew formula. There is deliberately no archive,
+# checksum or release section here, so GoReleaser cannot create a release.
 builds:
   - id: gitpr
     main: ./cmd/gitpr

@@ -9,7 +9,7 @@ root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 temporary="$(mktemp -d)"
 trap 'rm -rf "$temporary"' EXIT
 version=1.2.3
-checksums="$temporary/checksums.txt"
+checksums="$temporary/SHA256SUMS"
 for target in darwin_arm64 darwin_x86_64 linux_arm64 linux_x86_64; do
   printf '%s' "$target" > "$temporary/gitpr_${version}_$target.tar.gz"
 done
@@ -59,13 +59,13 @@ echo "PASS a copy renders its own repository's URLs"
 # Missing or corrupt inputs must fail before replacing the existing output.
 for fault in missing corrupt; do
   if [[ "$fault" == missing ]]; then
-    sed '/linux_x86_64/d' "$checksums" > "$temporary/bad-checksums.txt"
+    sed '/linux_x86_64/d' "$checksums" > "$temporary/bad-SHA256SUMS"
   else
-    sed 's/^[^ ]*/invalid/' "$checksums" > "$temporary/bad-checksums.txt"
+    sed 's/^[^ ]*/invalid/' "$checksums" > "$temporary/bad-SHA256SUMS"
   fi
   printf sentinel > "$temporary/output.rb"
   if bash "$root/scripts/render-homebrew-formula.sh" \
-    "$version" "$temporary/bad-checksums.txt" "$temporary/output.rb" 2> "$temporary/error"; then
+    "$version" "$temporary/bad-SHA256SUMS" "$temporary/output.rb" 2> "$temporary/error"; then
     echo "FAIL $fault checksum accepted" >&2
     exit 1
   fi
