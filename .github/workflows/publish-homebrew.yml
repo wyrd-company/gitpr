@@ -103,7 +103,7 @@ jobs:
         with:
           repository: ${{ needs.download.outputs.tap }}
           path: intentional-release-tap
-          ssh-key: ${{ secrets.HOMEBREW_TAP_DEPLOY_KEY }}
+          ssh-key: ${{ secrets.FORMULAE_PUBLISH_KEY }}
       - name: Commit and push the staged formula
         if: steps.verify.outputs.answer == 'run'
         working-directory: intentional-release-tap
@@ -122,10 +122,65 @@ jobs:
             echo "The tap's formula already matches the staged file."
             exit 0
           fi
-          git -c user.name='github-actions[bot]' \
-            -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
-            commit -m "Publish $GITHUB_REPOSITORY $RELEASE" -- "$FORMULA"
-          git push origin "HEAD:$(git symbolic-ref HEAD)"
+          identity=(-c user.name='github-actions[bot]'
+            -c user.email='41898282+github-actions[bot]@users.noreply.github.com')
+          git "${identity[@]}" commit -m "Publish $GITHUB_REPOSITORY $RELEASE" -- "$FORMULA"
+          # The tap is shared, so another product can push between the checkout
+          # and this push. When that is why the push failed, take the tap's new
+          # tip under the one formula commit and push again, a few times.
+          ref="$(git symbolic-ref HEAD)"
+          attempts=5
+          for ((attempt = 1; ; attempt++)); do
+            if pushed="$(git push --porcelain origin "HEAD:$ref" 2>&1)"; then
+              echo "$pushed"
+              exit 0
+            fi
+            echo "$pushed"
+            # Only a rejection because the tap has a newer commit is a race,
+            # as git's own status line for this ref says; a hook's message,
+            # which git prefixes with "remote:", does not count. The ref is
+            # compared as text, since a branch name can hold characters a
+            # pattern would read as syntax.
+            lost=0
+            status="!"$'\t'"HEAD:$ref"$'\t'
+            while IFS= read -r line; do
+              case "$line" in
+                "$status"'[rejected] (fetch first)' | "$status"'[rejected] (non-fast-forward)' | "$status"'[remote rejected] (failed to update ref)' | "$status"'[remote rejected] (incorrect old value provided)') lost=1 ;;
+                *) ;;
+              esac
+            done <<<"$pushed"
+            if ((lost == 0)); then
+              echo "::error::The tap refused the push for a reason other than a newer commit, so the step does not retry it. Read the push's output above."
+              exit 1
+            fi
+            if ((attempt >= attempts)); then
+              echo "::error::The tap kept moving: $attempts pushes of the formula were each rejected. Press Retry on the release check."
+              exit 1
+            fi
+            git fetch --quiet origin "$ref"
+            tip="$(git rev-parse FETCH_HEAD)"
+            if git merge-base --is-ancestor "$tip" HEAD; then
+              echo "::error::The push to the tap was rejected although the tap has not moved. Read the push's output above."
+              exit 1
+            fi
+            if git diff --quiet "$tip" HEAD -- "$FORMULA"; then
+              echo "The tap's formula already matches the staged file."
+              exit 0
+            fi
+            if ! git diff --quiet HEAD~1 "$tip" -- "$FORMULA"; then
+              echo "::error::The tap changed $FORMULA after this release checked it out. Someone else changed this product's formula, so the release does not overwrite it. Check the tap's history for $FORMULA, then press Retry on the release check."
+              exit 1
+            fi
+            echo "The tap moved. Rebasing the formula commit onto it, attempt $attempt of $attempts."
+            # Replay only the formula commit, not whatever else the checkout
+            # holds below it, which the tap may have since removed.
+            if ! git "${identity[@]}" rebase --onto "$tip" HEAD~1; then
+              git rebase --abort || true
+              echo "::error::The formula commit does not rebase onto the tap's new tip. Press Retry on the release check."
+              exit 1
+            fi
+            sleep "${TAP_RETRY_SECONDS:-$((RANDOM % 5 + 1))}"
+          done
 
   report:
     name: Report

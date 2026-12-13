@@ -131,9 +131,9 @@
           "homebrew"
         ]
       },
-      "commit": "96585fa3b48c9d6c73cc8d8ace1235645306c8be",
+      "commit": "9db43e73992f533494da8b202cc651354f5d60df",
       "context": {},
-      "generated": "2026-12-12T07:39:34.091079486-08:00[America/Los_Angeles]",
+      "generated": "2026-12-13T10:52:44.14405196-08:00[America/Los_Angeles]",
       "parts": [],
       "paths": {
         ".github/actions/intentional-release/branch-refs.sh": {
@@ -202,7 +202,12 @@
           "origin": "toha"
         },
         ".github/actions/intentional-release/install/action.yml": {
-          "blob": "4d61a6f6435c787ed7dd33e2124243ec26d40bc1",
+          "blob": "2d7256197a9090adacf5aad786a98ab7403ecd1d",
+          "mode": "100644",
+          "origin": "toha"
+        },
+        ".github/actions/intentional-release/install/check-pin.sh": {
+          "blob": "538a97a90f6377b26e66ffd7f05fb0efdc048293",
           "mode": "100644",
           "origin": "toha"
         },
@@ -261,8 +266,18 @@
           "mode": "100644",
           "origin": "toha"
         },
+        ".github/actions/intentional/action.yml": {
+          "blob": "64d80a34f23be5eae7620f8584c5817d8e186706",
+          "mode": "100644",
+          "origin": "toha"
+        },
         ".github/intentional/plan.json": {
           "blob": "b7f858d5e923db9d7f59b476fa97dfff798f34d8",
+          "mode": "100644",
+          "origin": "toha"
+        },
+        ".github/intentional/renovate.json": {
+          "blob": "0701f6857d71dcde34dc6b32910922a5c451def0",
           "mode": "100644",
           "origin": "toha"
         },
@@ -277,12 +292,12 @@
           "origin": "toha"
         },
         ".github/workflows/publish-homebrew.yml": {
-          "blob": "5c5f73b7e887d573e76016f12986ee18b1b4243e",
+          "blob": "a58a4bab93dffed88f25a3f9dd61495fa3067f9d",
           "mode": "100644",
           "origin": "toha"
         },
         ".github/workflows/rehearse.yml": {
-          "blob": "bb1b3b7a40efc125e3eae02adbca2538015082c6",
+          "blob": "952c50d0ccf1f0fc98663803c79544e1ff66101a",
           "mode": "100644",
           "origin": "toha"
         },
