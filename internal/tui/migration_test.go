@@ -7,12 +7,12 @@
 package tui
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"image/color"
 	"strings"
 	"testing"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/wyrd-company/gitpr/internal/model"
@@ -33,7 +33,9 @@ func TestPickerPressSelectCancelAndRelease(t *testing.T) {
 	if cmd != nil || next.(pickerModel).cursor != 0 {
 		t.Fatal("release must not navigate")
 	}
-	for _, key := range []tea.KeyPressMsg{{Code: tea.KeyDown}, {Code: tea.KeyUp}, testKey("j")} {
+	// Terminals that report a base code can send Dvorak's j from the QWERTY c position.
+	dvorakJ := tea.KeyPressMsg{Code: 'j', BaseCode: 'c', Text: "j"}
+	for _, key := range []tea.KeyPressMsg{{Code: tea.KeyDown}, {Code: tea.KeyUp}, dvorakJ} {
 		next, _ = m.Update(key)
 		m = next.(pickerModel)
 	}
@@ -73,30 +75,38 @@ func TestSpacePressPagesDiff(t *testing.T) {
 	}
 }
 
-// A cancelled program must propagate its error after closing the alternate screen.
-func TestPickerProgramRestoresScreenOnCancellation(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
+// The picker must paint its initial view and leave the alternate screen when canceled.
+func TestPickerProgramRendersAndRestoresScreenOnCancellation(t *testing.T) {
+	const title = "Choose a PR"
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
-	output := &cancelOutput{cancel: cancel}
-	p := tea.NewProgram(pickerModel{title: "Choose a PR"}, tea.WithInput(nil), tea.WithOutput(output), tea.WithWindowSize(80, 24), tea.WithContext(ctx))
+	output := &cancelOutput{cancel: cancel, title: title}
+	p := tea.NewProgram(pickerModel{title: title}, tea.WithInput(nil), tea.WithOutput(output), tea.WithWindowSize(80, 24), tea.WithContext(ctx))
 	_, err := p.Run()
 	if !errors.Is(err, tea.ErrProgramKilled) {
 		t.Fatalf("cancellation error = %v", err)
 	}
+	if ctx.Err() != context.Canceled {
+		t.Fatalf("initial view did not render before cancellation deadline: %v", ctx.Err())
+	}
 	got := output.String()
-	if !strings.Contains(got, "\x1b[?1049h") || !strings.Contains(got, "\x1b[?1049l") {
-		t.Fatalf("screen not restored: %q", got)
+	enter := strings.Index(got, "\x1b[?1049h")
+	frame := strings.Index(got, title)
+	leave := strings.Index(got, "\x1b[?1049l")
+	if enter < 0 || frame <= enter || leave <= frame {
+		t.Fatalf("expected initial view between alternate-screen enter and exit: %q", got)
 	}
 }
 
 type cancelOutput struct {
 	strings.Builder
 	cancel context.CancelFunc
+	title  string
 }
 
 func (w *cancelOutput) Write(p []byte) (int, error) {
 	n, err := w.Builder.Write(p)
-	if bytes.Contains(p, []byte("\x1b[?1049h")) {
+	if strings.Contains(w.String(), w.title) {
 		w.cancel()
 	}
 	return n, err
