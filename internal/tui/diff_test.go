@@ -4,12 +4,10 @@
 package tui
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"strings"
 	"testing"
-	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
@@ -236,24 +234,12 @@ func TestDiffProgramRendersTextAfterOSC(t *testing.T) {
 			report.Diff[0].Hunks[0].Lines[2].Content = "before" + tc.sequence + "after"
 			m := &Model{width: 80, height: 24, screen: diffScreen, review: &report}
 
-			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
-			defer cancel()
-			output := &cancelOutput{cancel: cancel, title: "Read-only diff"}
-			p := tea.NewProgram(diffProgramModel{m}, tea.WithInput(nil), tea.WithOutput(output), tea.WithWindowSize(80, 24), tea.WithContext(ctx))
-			if _, err := p.Run(); !errors.Is(err, tea.ErrProgramKilled) || ctx.Err() != context.Canceled {
-				t.Fatalf("diff frame did not render before cancellation deadline: %v, %v", err, ctx.Err())
-			}
-			if got := output.String(); !strings.Contains(got, "+beforeafter") {
+			if got := renderInitialFrame(t, loadedProgramModel{m}, "Read-only diff"); !strings.Contains(got, "+beforeafter") {
 				t.Fatalf("terminal output did not preserve text after OSC: %q", got)
 			}
 		})
 	}
 }
-
-type diffProgramModel struct{ *Model }
-
-// Supply a loaded review without running the list screen's startup command.
-func (diffProgramModel) Init() tea.Cmd { return nil }
 
 func TestReviewResponseAfterLeavingRecordIsIgnored(t *testing.T) {
 	report := constructedReview()
