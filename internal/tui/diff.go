@@ -97,7 +97,28 @@ func (m *Model) renderDiff() string {
 			footer[i] = ansi.Truncate(footer[i], m.width, "…")
 		}
 	}
-	return strings.Join(append(lines[m.diffOffset:end:end], footer...), "\n")
+	return normalizeANSIStringTerminators(strings.Join(append(lines[m.diffOffset:end:end], footer...), "\n"))
+}
+
+// Write standalone 8-bit string terminators in their 7-bit form so the
+// terminal renderer can recognize them after an incomplete UTF-8 character.
+func normalizeANSIStringTerminators(content string) string {
+	var normalized strings.Builder
+	start := 0
+	// Range visits the start of each rune, skipping continuation bytes in
+	// valid UTF-8 while still visiting each byte of malformed UTF-8.
+	for i := range content {
+		if content[i] == 0x9c {
+			normalized.WriteString(content[start:i])
+			normalized.WriteString("\x1b\\")
+			start = i + 1
+		}
+	}
+	if start == 0 {
+		return content
+	}
+	normalized.WriteString(content[start:])
+	return normalized.String()
 }
 
 // renderReview uses only the live report: stored thread positions can differ
