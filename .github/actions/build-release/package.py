@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Write the executable, changelog, README and dependency license to a gitpr archive.
 
+Keep the archive names and the relative order of the original entries from the 0.4.2 GoReleaser archives so Homebrew formula URLs and users' scripts keep working.
+
 Every entry uses SOURCE_DATE_EPOCH as its time and has no owner.
 """
 import argparse

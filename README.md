@@ -25,7 +25,7 @@ task version
 task version:json
 ```
 
-To recover a failed release, open its **Release** run under **Actions** and choose **Re-run jobs** → **Re-run failed jobs**. See [Recover a standalone release](https://intentional.foo/docs/release/recover-standalone/) for retry and abandon.
+To recover a failed release, open its **Release** run under **Actions** and choose **Re-run jobs** → **Re-run failed jobs**. See [GitHub's guide to re-running failed jobs](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/re-run-workflows-and-jobs) for the controls. To move on from a release, open **Abandon release** under **Actions**, run it on the default branch, and enter the release's version tag.
 
 ## Publishing docs
 
