@@ -190,6 +190,57 @@ func TestDiffKeepsGraphemesIntactWhenWrappingAndTruncating(t *testing.T) {
 	}
 }
 
+func TestDiffWrapAndTruncateWithANSIStrings(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		sequence string
+	}{
+		{name: "OSC", sequence: "\x1b]0;café\x1b\\"},
+		{name: "DCS", sequence: "\x1bP$qcafé\x1b\\"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			report := constructedReview()
+			report.Diff[0].Hunks[0].Lines[2].Content = tc.sequence + "abcdef"
+			m := &Model{
+				width: 17, height: 12, screen: diffScreen, review: &report,
+				infoMessage: tc.sequence + "abcdefghijklmnopqr",
+			}
+
+			wrapped := strings.Join(m.diffLines(), "\n")
+			wantWrapped := "\n         11 +" + tc.sequence + "abcd\nef\n"
+			if !strings.Contains(wrapped, wantWrapped) {
+				t.Errorf("wrapped diff does not contain %q in %q", wantWrapped, wrapped)
+			}
+
+			view := m.View().Content
+			wantFooter := "\n" + tc.sequence + "abcdefghijklmnop…\n"
+			if !strings.HasSuffix(view, wantFooter) {
+				t.Errorf("diff view does not end with %q in %q", wantFooter, view)
+			}
+		})
+	}
+}
+
+func TestDiffProgramRendersTextAfterOSC(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		sequence string
+	}{
+		{name: "UTF-8 payload", sequence: "\x1b]0;Üpayload\x1b\\"},
+		{name: "8-bit terminator after incomplete UTF-8", sequence: "\x1b]0;\xe6\x9c"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			report := constructedReview()
+			report.Diff[0].Hunks[0].Lines[2].Content = "before" + tc.sequence + "after"
+			m := &Model{width: 80, height: 24, screen: diffScreen, review: &report}
+
+			if got := renderInitialFrame(t, loadedProgramModel{m}, "Read-only diff"); !strings.Contains(got, "+beforeafter") {
+				t.Fatalf("terminal output did not preserve text after OSC: %q", got)
+			}
+		})
+	}
+}
+
 func TestReviewResponseAfterLeavingRecordIsIgnored(t *testing.T) {
 	report := constructedReview()
 	m := &Model{screen: listScreen}

@@ -7,12 +7,12 @@
 package tui
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"image/color"
 	"strings"
 	"testing"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/wyrd-company/gitpr/internal/model"
@@ -33,7 +33,9 @@ func TestPickerPressSelectCancelAndRelease(t *testing.T) {
 	if cmd != nil || next.(pickerModel).cursor != 0 {
 		t.Fatal("release must not navigate")
 	}
-	for _, key := range []tea.KeyPressMsg{{Code: tea.KeyDown}, {Code: tea.KeyUp}, testKey("j")} {
+	// Terminals that report a base code can send Dvorak's j from the QWERTY c position.
+	dvorakJ := tea.KeyPressMsg{Code: 'j', BaseCode: 'c', Text: "j"}
+	for _, key := range []tea.KeyPressMsg{{Code: tea.KeyDown}, {Code: tea.KeyUp}, dvorakJ} {
 		next, _ = m.Update(key)
 		m = next.(pickerModel)
 	}
@@ -73,30 +75,70 @@ func TestSpacePressPagesDiff(t *testing.T) {
 	}
 }
 
-// A cancelled program must propagate its error after closing the alternate screen.
-func TestPickerProgramRestoresScreenOnCancellation(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
+// The picker must paint its initial view and leave the alternate screen when canceled.
+func TestPickerProgramRendersAndRestoresScreenOnCancellation(t *testing.T) {
+	const title = "Choose a PR"
+	got := renderInitialFrame(t, pickerModel{title: title}, title)
+	enter := strings.Index(got, "\x1b[?1049h")
+	frame := strings.Index(got, title)
+	leave := strings.Index(got, "\x1b[?1049l")
+	if enter < 0 || frame <= enter || leave <= frame {
+		t.Fatalf("expected initial view between alternate-screen enter and exit: %q", got)
+	}
+}
+
+func TestProgramRendersAfterMalformedPRTitle(t *testing.T) {
+	const incompleteOSC = "\x1b]0;\xe6\x9c"
+	const followingRow = "Following record"
+	const titleTail = "rest of the title"
+	records := []model.PR2{
+		{ID: "first", Title: "First record", State: model.PRStateOpen},
+		{ID: "second", Title: "Malformed title " + incompleteOSC, State: model.PRStateOpen},
+		{ID: "third", Title: followingRow, State: model.PRStateOpen},
+	}
+	detail := records[1]
+	detail.Title += titleTail
+	for _, tc := range []struct {
+		name string
+		view tea.Model
+		want string
+	}{
+		{"list", loadedProgramModel{&Model{screen: listScreen, openRecords: records}}, followingRow},
+		{"detail", loadedProgramModel{&Model{screen: detailScreen, currentPR: &detail}}, titleTail},
+		{"picker", pickerModel{title: "Choose a PR", prs: records}, followingRow},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			renderInitialFrame(t, tc.view, tc.want)
+		})
+	}
+}
+
+type loadedProgramModel struct{ *Model }
+
+// Use the supplied model state without running the startup command that loads PRs.
+func (loadedProgramModel) Init() tea.Cmd { return nil }
+
+func renderInitialFrame(t *testing.T, m tea.Model, want string) string {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
-	output := &cancelOutput{cancel: cancel}
-	p := tea.NewProgram(pickerModel{title: "Choose a PR"}, tea.WithInput(nil), tea.WithOutput(output), tea.WithWindowSize(80, 24), tea.WithContext(ctx))
-	_, err := p.Run()
-	if !errors.Is(err, tea.ErrProgramKilled) {
-		t.Fatalf("cancellation error = %v", err)
+	output := &cancelOutput{cancel: cancel, match: want}
+	p := tea.NewProgram(m, tea.WithInput(nil), tea.WithOutput(output), tea.WithWindowSize(80, 24), tea.WithContext(ctx))
+	if _, err := p.Run(); !errors.Is(err, tea.ErrProgramKilled) || ctx.Err() != context.Canceled {
+		t.Fatalf("initial view did not render %q before cancellation: %v, %v; output %q", want, err, ctx.Err(), output.String())
 	}
-	got := output.String()
-	if !strings.Contains(got, "\x1b[?1049h") || !strings.Contains(got, "\x1b[?1049l") {
-		t.Fatalf("screen not restored: %q", got)
-	}
+	return output.String()
 }
 
 type cancelOutput struct {
 	strings.Builder
 	cancel context.CancelFunc
+	match  string
 }
 
 func (w *cancelOutput) Write(p []byte) (int, error) {
 	n, err := w.Builder.Write(p)
-	if bytes.Contains(p, []byte("\x1b[?1049h")) {
+	if strings.Contains(w.String(), w.match) {
 		w.cancel()
 	}
 	return n, err

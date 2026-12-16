@@ -127,9 +127,34 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 }
 
 func (m *Model) View() tea.View {
-	v := tea.NewView(m.content())
+	return newAltScreenView(m.content())
+}
+
+func newAltScreenView(content string) tea.View {
+	v := tea.NewView(normalizeANSIStringTerminators(content))
 	v.AltScreen = true
 	return v
+}
+
+// Write standalone 8-bit string terminators in their 7-bit form so the
+// terminal renderer can recognize them after an incomplete UTF-8 character.
+func normalizeANSIStringTerminators(content string) string {
+	var normalized strings.Builder
+	start := 0
+	// Range visits the start of each rune, skipping continuation bytes in
+	// valid UTF-8 while still visiting each byte of malformed UTF-8.
+	for i := range content {
+		if content[i] == 0x9c {
+			normalized.WriteString(content[start:i])
+			normalized.WriteString("\x1b\\")
+			start = i + 1
+		}
+	}
+	if start == 0 {
+		return content
+	}
+	normalized.WriteString(content[start:])
+	return normalized.String()
 }
 
 func (m *Model) content() string {

@@ -83,9 +83,7 @@ func (m pickerModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 }
 
 func (m pickerModel) View() tea.View {
-	v := tea.NewView(m.content())
-	v.AltScreen = true
-	return v
+	return newAltScreenView(m.content())
 }
 
 func (m pickerModel) content() string {
