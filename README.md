@@ -14,67 +14,22 @@ so every worktree and clone can use the same records without a server.
 
 ## Versioning and release
 
-[Intentional](https://github.com/wyrd-company/intentional) is the version and
-release authority for this repo. It is a tag-only release unit: `go.mod`
-carries no version and is never rewritten, and the release version lives
-entirely in bare `X.Y.Z` Git tags (no `v` prefix).
+[Intentional](https://intentional.foo/) versions gitpr through bare `X.Y.Z` Git tags. Record a change with `intentional add` and use `intentional status` or `intentional plan` to see the pending intents and the next version.
 
-- `intentional add` records an intent for the next release
-- `intentional status` / `intentional plan` show pending intents and the
-  computed next version
-- `intentional apply` writes the changelog and consumes intents; the harness
-  commits the result
-- `intentional tag` creates the annotated release tag after that commit lands
+When CI succeeds for a push to `main`, the **Version** workflow applies the pending intents, commits the version, tags it and starts the **Release** workflow. GoReleaser builds each binary. The chain packages and tests each archive on its native runner, publishes the GitHub Release with notes from `CHANGELOG.md`, and updates the `gitpr` formula in the `wyrd-company/homebrew-tools` tap. The **Release rehearsal** runs for pull requests from branches of this repository, pushes to `main`, and on a weekly schedule.
 
-Pushing the resulting tag triggers `.github/workflows/release.yml`. The docs
-unit's tag (`gitpr-docs@<version>`) can point at the same commit, so the
-workflow builds the pushed tag by name. To rebuild a release, run the workflow
-by hand with the `tag` input; then run `Publish to wyrd.foo` with that tag as
-`ref`, because only tag-push release runs trigger it.
-
-The release workflow automatically bumps the `gitpr` formula in the
-`wyrd-company/homebrew-tools` tap. GoReleaser generates GitHub release notes
-as a commit list. After the workflow succeeds, edit the release notes manually
-when they need to lead with a specific story.
-
-Separately, [`tagver`](https://github.com/wyrd-company/tagver) stamps the
-currently tagged version into `gitpr --version` at build time:
+[`tagver`](https://github.com/wyrd-company/tagver) stamps the currently tagged version into `gitpr --version` at build time:
 
 ```bash
 task version
 task version:json
 ```
 
-### Recover Homebrew publication
-
-The GitHub release can succeed before the tap checkout or push fails. Recover
-the formula directly from that release's `checksums.txt`, using a trusted
-product checkout and the tap's existing authorized SSH credentials. This leaves
-the published release and archives unchanged.
-
-```bash
-release_version=1.2.3
-mkdir -p .tmp/homebrew-recovery
-gh release download "$release_version" --repo wyrd-company/gitpr \
-  --pattern checksums.txt --dir .tmp/homebrew-recovery
-git clone git@github.com:wyrd-company/homebrew-tools.git .tmp/homebrew-recovery/tap
-bash scripts/publish-homebrew-tap.sh .tmp/homebrew-recovery/checksums.txt \
-  .tmp/homebrew-recovery/tap "$release_version"
-```
-
-If the push fails, repeat the publisher command in the same checkout after the
-failure is resolved. It pushes any retained formula commit even when rendering
-stages no further change. A fresh tap checkout also supports recovery from the
-same published checksums; neither route requires running GoReleaser again.
+To recover a failed release, open its **Release** run under **Actions** and choose **Re-run jobs** → **Re-run failed jobs**. See [GitHub's guide to re-running failed jobs](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/re-run-workflows-and-jobs) for the controls. To move on from a release, open **Abandon release** under **Actions**, run it on the default branch, and enter the release's version tag.
 
 ## Publishing docs
 
-The public docs live in `docs/user/` and publish to wyrd.foo. The
-`Publish to wyrd.foo` workflow runs after each successful `release` workflow run
-for a code tag (`<version>`), when a docs tag (`gitpr-docs@<version>`) is
-pushed, and on a manual run with the tag or commit as `ref`. A push to `main`
-does not publish. A docs-only fix is a `gitpr-docs` intent: it releases the
-docs unit on its own.
+The **Release** workflow calls **Publish to wyrd.foo** for each code or docs unit in the release and gives it that unit's tag. A docs-only fix takes a `gitpr-docs` intent and publishes from a `gitpr-docs@<version>` tag. To run the publisher by hand, pass a tag or commit as `ref`.
 
 ## Installation
 

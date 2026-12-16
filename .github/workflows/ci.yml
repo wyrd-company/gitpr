@@ -6,6 +6,10 @@ name: CI
 
 on:
   pull_request:
+  # The release chain's version.yml cuts a release each time this workflow
+  # succeeds for a push to the default branch.
+  push:
+    branches: [main]
 
 permissions:
   contents: read
@@ -42,7 +46,7 @@ jobs:
       - name: Go tests
         run: go test -tags=test ./...
 
-      - name: Homebrew publisher tests
+      - name: Homebrew formula tests
         run: |
-          bash -n scripts/render-homebrew-formula.sh scripts/publish-homebrew-tap.sh scripts/test-homebrew.sh
+          bash -n scripts/render-homebrew-formula.sh scripts/test-homebrew.sh
           bash scripts/test-homebrew.sh

@@ -1,20 +1,17 @@
 name: Publish to wyrd.foo
 
-# Publishes docs/user and the release data to wyrd.foo after each successful
-# run of the release workflow (the code unit, gitpr), when a docs unit tag
-# (gitpr-docs@{version}) is pushed, and on a manual run. A plain push to main
-# does not publish. The code unit follows the release workflow instead of the
-# tag push on its own: wyrd.foo reads the GitHub Release of the tag, and
-# GoReleaser creates it.
+# Publishes docs/user and release data to wyrd.foo. The standalone Release workflow calls it for gitpr and gitpr-docs, passing the appropriate unit tag as ref. The hooks wait for the GitHub Release when the release carries gitpr. For a manual run, pass a tag or commit as ref and choose dry-run if you want to compute the site changes without pushing.
 on:
-  workflow_run:
-    workflows:
-      - release
-    types:
-      - completed
-  push:
-    tags:
-      - "gitpr-docs@*"
+  workflow_call:
+    inputs:
+      ref:
+        type: string
+        required: false
+    secrets:
+      WYRD_TOOLS_DOCS_PUBLISHER_APP_ID:
+        required: true
+      WYRD_TOOLS_DOCS_PUBLISHER_PRIVATE_KEY:
+        required: true
   workflow_dispatch:
     inputs:
       ref:
@@ -33,22 +30,24 @@ on:
       feature-reason:
         description: For example "New MCP server"; default "New release"
         default: ""
+      dry-run:
+        description: Compute and commit into a clone of wyrd.foo, without pushing
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 jobs:
   publish:
-    if: >-
-      github.event_name != 'workflow_run' ||
-      (github.event.workflow_run.conclusion == 'success' &&
-      github.event.workflow_run.event == 'push' &&
-      github.event.workflow_run.head_repository.full_name == github.repository)
     uses: wyrd-company/wyrd.foo/.github/workflows/publish-docs.yml@v2
     with:
-      ref: ${{ inputs.ref || github.event.workflow_run.head_branch || github.ref_name }}
+      ref: ${{ inputs.ref || github.ref_name }}
       feature: ${{ inputs.feature || false }}
       feature-product: ${{ inputs.feature-product || '' }}
       feature-days: ${{ inputs.feature-days || '14' }}
       feature-reason: ${{ inputs.feature-reason || '' }}
-    secrets: inherit
+      dry-run: ${{ inputs.dry-run || false }}
+    secrets:
+      WYRD_TOOLS_DOCS_PUBLISHER_APP_ID: ${{ secrets.WYRD_TOOLS_DOCS_PUBLISHER_APP_ID }}
+      WYRD_TOOLS_DOCS_PUBLISHER_PRIVATE_KEY: ${{ secrets.WYRD_TOOLS_DOCS_PUBLISHER_PRIVATE_KEY }}

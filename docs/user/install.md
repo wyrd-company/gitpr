@@ -40,15 +40,13 @@ the release build.
 
 ## Prebuilt release binaries
 
-Each tagged release publishes archives on
-[GitHub Releases](https://github.com/wyrd-company/gitpr/releases) for macOS,
-Linux, and Windows on both `amd64` and `arm64`. macOS and Linux ship as
-`tar.gz`; Windows ships as `zip`. A `checksums.txt` file accompanies every
-release.
+Each tagged release publishes archives on [GitHub Releases](https://github.com/wyrd-company/gitpr/releases) for macOS, Linux, and Windows on both `amd64` and `arm64`. macOS and Linux ship as `tar.gz`. Windows ships as `zip`.
+
+A checksum file accompanies every release. Its name is `SHA256SUMS` for releases from the release chain (0.5.0 and later) and `checksums.txt` for releases up to 0.4.2. Both list `<sha256>  <archive name>` on each line. Update any script that downloads `checksums.txt` from the latest release to request `SHA256SUMS`.
 
 1. Download the archive matching your OS and architecture.
 2. Extract it and move the `gitpr` binary onto your `PATH`.
-3. Verify the download against `checksums.txt` if you want to.
+3. To verify the download, run `sha256sum --check --ignore-missing SHA256SUMS` with the release's checksum file in the same directory. Use `checksums.txt` for releases up to 0.4.2.
 
 ```bash
 tar -xzf gitpr_<version>_<os>_<arch>.tar.gz

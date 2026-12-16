@@ -1,0 +1,47 @@
+{
+  "targets": {
+    "github-release": {
+      "kind": "github-release",
+      "release_unit": "gitpr",
+      "follows": [],
+      "consumer_path": {}
+    },
+    "homebrew": {
+      "kind": "homebrew",
+      "release_unit": "gitpr",
+      "follows": [
+        "github-release"
+      ],
+      "consumer_path": {
+        "path": "Formula/gitpr.rb",
+        "repository": "wyrd-company/homebrew-tools"
+      }
+    }
+  },
+  "hooks": {
+    "docs": {
+      "release_unit": "gitpr-docs",
+      "follows": [
+        "github-release"
+      ],
+      "tag_input": "ref"
+    },
+    "product-page": {
+      "release_unit": "gitpr",
+      "follows": [
+        "github-release"
+      ],
+      "tag_input": "ref"
+    }
+  },
+  "environments": [],
+  "workflows": {
+    "built": "build.yml",
+    "smoked:github-release": "smoke.yml",
+    "smoked:homebrew": "smoke.yml",
+    "published:github-release": "publish-github-release.yml",
+    "published:homebrew": "publish-homebrew.yml",
+    "ran:docs": "publish-docs.yml",
+    "ran:product-page": "publish-docs.yml"
+  }
+}

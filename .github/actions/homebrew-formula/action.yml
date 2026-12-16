@@ -1,0 +1,30 @@
+name: Write gitpr's Homebrew formula
+description: Writes the formula that installs gitpr's release archives.
+inputs:
+  release:
+    description: The staging GitHub Release's tag.
+    required: true
+  version:
+    description: The version the formula installs.
+    required: true
+  files-directory:
+    description: The folder that holds the GitHub Release's files, with SHA256SUMS.
+    required: true
+  output:
+    description: The file to write the formula to.
+    required: true
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        RELEASE: ${{ inputs.release }}
+        VERSION: ${{ inputs.version }}
+        FILES: ${{ inputs.files-directory }}
+        OUTPUT: ${{ inputs.output }}
+      run: |
+        set -euo pipefail
+        mkdir -p "$(dirname "$OUTPUT")"
+        # SHA256SUMS lists "<digest>  <file name>", the layout the formula
+        # script reads GoReleaser's checksums.txt in.
+        bash scripts/render-homebrew-formula.sh "$VERSION" "$FILES/SHA256SUMS" "$OUTPUT" "$RELEASE"
