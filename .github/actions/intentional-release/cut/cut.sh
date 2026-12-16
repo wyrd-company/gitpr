@@ -1,21 +1,27 @@
 #!/usr/bin/env bash
-# One cut of version.yml. Applies the pending intents and lands the version
-# commit by the repository's route, and tags a landed release once no intent
-# is pending, with `intentional tag --plan`. Runs in a checkout of the default
-# branch's tip with its full history and tags, with Intentional on PATH and
-# Git signed in to push to origin.
+# One cut of version.yml on the standalone chain. Applies the pending intents
+# and lands the version commit by the repository's route, and tags a landed
+# release once no intent is pending, with `intentional tag --plan`. The tags
+# land in one atomic push with the in-flight mark, intentional-release/in-flight,
+# and the run's cut record, refs/intentional-release/cut/<run ID>, so one
+# release is in flight at a time. Runs in a checkout of the commit CI tested,
+# or, in a run a dispatch started, of the default branch's tip when the job
+# started, with its full history and tags, Intentional on PATH and Git signed
+# in to push to origin.
 #
 # Usage: cut.sh <direct|pull-request> <default branch> <work directory>
 #
 # When AFTER_APPLY is set, cut.sh runs it with bash after intentional apply,
 # to bring files that follow the versions, such as a lockfile, up to date,
-# and commits what it changes with the version commit.
+# and commits what it changes with the version commit. When the run was
+# started by a dispatch, rather than CI's success, CI_WORKFLOW names the CI
+# workflow whose newest run for a push of the checked-out commit must have
+# succeeded, which cut.sh reads with gh.
 #
 # Writes these step outputs to $GITHUB_OUTPUT:
-#   release      the release's version tag, once its tags are on origin
-#   units        the release units it carries, as JSON
-#   event-body   the body of ReleaseStarted, with the release plan
-#   cut-record   the record commit to delete after ReleaseStarted is accepted
+#   release      the release's dispatch tag, once its tags are on origin
+#   plan         the release plan release.yml takes, as JSON on one line
+#   cut-record   the record commit to delete once the release's run exists
 #   pull-request true when intentional-release/next holds a release to merge
 #   title        the release pull request's title
 #   pull-request-body  a file holding the release pull request's description
@@ -31,6 +37,8 @@ set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=/dev/null
 source "$here/../branch-refs.sh"
+# shellcheck source=/dev/null
+source "$here/../standalone-refs.sh"
 
 route="${1:?route is required: direct or pull-request}"
 default_branch="${2:?the default branch is required}"
@@ -38,13 +46,17 @@ work="${3:?a work directory is required}"
 release_branch="intentional-release/next"
 release_ref="refs/heads/$release_branch"
 candidate_ref="$(candidate_branch_ref)"
-anchor_prefix="$(anchor_branch_prefix)"
+mark_ref="$(in_flight_mark_ref)"
+mark_name="${mark_ref#refs/heads/}"
 plan_data=".github/intentional/plan.json"
 model=".intentional/release-model.json"
 plan_file="$work/intentional-plan.json"
 attempt="${GITHUB_RUN_ATTEMPT:-1}"
 run_id="${GITHUB_RUN_ID:-}"
-cut_ref="$(cut_branch_ref "$run_id")"
+record_ref="$(cut_record_ref "$run_id")"
+server="${GITHUB_SERVER_URL:-https://github.com}/${GITHUB_REPOSITORY:-}"
+# GitHub accepts at most this many characters in a dispatch's inputs.
+max_inputs=65535
 
 case "$route" in
   direct | pull-request) ;;
@@ -69,7 +81,7 @@ done
 
 # The release units a plan of Intentional's carries, in the order of their
 # ids, each with its version and primary tag. The first unit's tag is the
-# release's version tag.
+# release's dispatch tag.
 units_of() {
   jq --compact-output '
     . as $plan
@@ -83,13 +95,12 @@ units_of() {
     | if any(.[]; .tag == null) then error("a release unit has no primary tag") else . end' "$1"
 }
 
-# The release plan ReleaseStarted carries: the plan data in the file given,
-# with the release's units, and only the publish targets and release hooks
-# whose release unit the release carries, with their steps. A target or a
-# hook follows only targets the plan keeps, and publish-verification is a gate
-# only when a target is kept.
+# The release plan release.yml takes: the plan data in the file given, with
+# the release's units, and only the publish targets and release hooks whose
+# release unit the release carries, with their steps. A target or a hook
+# follows only targets the plan keeps.
 release_plan() {
-  jq -L "$(dirname "${BASH_SOURCE[0]}")/.." --compact-output --argjson units "$2" '
+  jq -L "$here/.." --compact-output --argjson units "$2" '
     include "release-targets";
     release_targets($units) as $kept
     | ($units | map(.id)) as $carried
@@ -100,7 +111,6 @@ release_plan() {
     | . + {
         units: $units,
         targets: ($kept | map_values(.follows |= map(select(. as $followed | $kept | has($followed))))),
-        gates: [.gates[] | select(. != "publish-verification" or ($kept | length > 0))],
         workflows: (.workflows | with_entries(select(
           .key as $step
           | [($dropped[] | "smoked:\(.)", "published:\(.)"), ($dropped_hooks[] | "ran:\(.)")]
@@ -109,15 +119,16 @@ release_plan() {
       }' "$1"
 }
 
-release_event() {
-  release_plan "$1" "$2" | jq --compact-output '{plan: .}'
+# The length of the inputs of release.yml's dispatch, as the JSON GitHub
+# receives, which start.sh sends.
+inputs_length() {
+  jq --null-input --arg release "$1" --arg plan "$2" '{release: $release, plan: $plan} | tojson | length'
 }
 
 report_release() {
-  output units "$2"
-  output event-body "$3"
-  if [[ -n "$4" ]]; then
-    output cut-record "$4"
+  output plan "$2"
+  if [[ -n "$3" ]]; then
+    output cut-record "$3"
   fi
   output release "$1"
 }
@@ -128,50 +139,47 @@ cleanup_candidate() {
 }
 
 # Tags the release a plan names at the commit checked out in the directory
-# given, pushes its tags with the branch updates given, all or none, and
-# writes the step outputs that report it. The plan data comes from that
-# commit too, as release.yml reads it at the tag.
+# given, pushes its tags with the in-flight mark, the run's cut record and the
+# branch updates given, all or none, and writes the step outputs that start
+# it. The plan data comes from that commit too, as release.yml reads it at
+# the tag.
 tag_and_push() {
   local plan="$1" directory="$2" phase="$3"
   shift 3
-  local units event_body release tagged anchor found empty_tree branches record=""
+  local units release_plan_json release length tagged empty_tree branches record=""
   local tags=() push_options=(--atomic) push_refs=("$@")
-  # Everything the report needs is worked out before anything is pushed.
+  # Everything the run needs is worked out before anything is pushed.
   units="$(units_of "$plan")"
   release="$(jq --raw-output '.[0].tag' <<<"$units")"
-  event_body="$(release_event "$directory/$plan_data" "$units")"
+  release_plan_json="$(release_plan "$directory/$plan_data" "$units")"
+  length="$(inputs_length "$release" "$release_plan_json")"
+  if ((length > max_inputs)); then
+    release_notice error "The inputs of release.yml's dispatch for $release would be $length characters, and GitHub accepts at most $max_inputs. This cut tags nothing and leaves the release's intents pending; shorten the plan data in $plan_data, such as its release hooks, and the next cut applies them again."
+    return 1
+  fi
   intentional --directory "$directory" tag --plan "$plan"
   while IFS= read -r tag; do
     tags+=("refs/tags/$tag")
   done < <(jq --raw-output '.tags[].name' "$plan")
   tagged="$(git -C "$directory" rev-parse HEAD)"
-  anchor=""
-  if uses_workflow_token "$directory/$plan_data" &&
-    jq -e 'any(.plan.targets[]; .kind == "github-action-major-tag")' <<<"$event_body" >/dev/null; then
-    anchor="$anchor_prefix$release"
-    found="$(remote_oid git "$anchor")"
-    if [[ -z "$found" ]]; then
-      push_options+=(--force-with-lease="$anchor:")
-      push_refs+=("$tagged:$anchor")
-    elif [[ "$found" != "$tagged" ]]; then
-      release_notice error "Branch ${anchor#refs/heads/} already points to $found. The intentional-release/ prefix is reserved for the release chain."
-      return 1
-    fi
-  fi
-  branches="${anchor#refs/heads/}"
+  # The mark must not exist, so no two cuts start a release at once.
+  push_options+=(--force-with-lease="$mark_ref:")
+  push_refs+=("$tagged:$mark_ref")
+  branches="$mark_name"
   if [[ -n "$run_id" ]]; then
-    # Keep this record branch out of the release's history and leave its tree
-    # empty so it cannot serve as a branch tip with the release's workflows.
+    # Keep the record out of the release's history and leave its tree empty,
+    # so it cannot serve as a branch tip with the release's workflows. It
+    # records the tagged commit, the commit CI tested that this run checked
+    # out, and the candidate marker as the cut found it.
     empty_tree="$(git mktree </dev/null)"
     record="$(git commit-tree "$empty_tree" \
-      -m "Record release cut for workflow run $run_id" -m "$tagged $marker_was")"
-    push_options+=(--force-with-lease="$cut_ref:")
-    push_refs+=("$record:$cut_ref")
-    branches="${branches:+$branches and }${cut_ref#refs/heads/}"
+      -m "Record release cut for workflow run $run_id" -m "$tagged $head $marker_was")"
+    push_options+=(--force-with-lease="$record_ref:")
+    push_refs+=("$record:$record_ref")
   fi
   push_cut "$phase" "$tagged" "$branches" "${push_options[@]}" origin "${push_refs[@]}" "${tags[@]}"
   cleanup_candidate "$marker_was"
-  report_release "$release" "$units" "$event_body" "$record"
+  report_release "$release" "$release_plan_json" "$record"
 }
 
 push_cut() {
@@ -198,7 +206,7 @@ push_cut() {
       fi
     fi
   else
-    branch_push_refusal "$result" "$branches"
+    standalone_push_refusal "$result" "$branches"
   fi
   return 1
 }
@@ -207,16 +215,18 @@ summary() {
   jq --raw-output '[.release_units | sort_by(.id)[] | "\(.id) \(.new_version)"] | join(", ")' "$1"
 }
 
-# The newest commit on the default branch's first-parent history that
+# The newest commit on the first-parent history of the commit given that
 # applied a release: it deletes intents and changes a changelog. Its first
-# parent is the commit the release was planned from.
+# parent is the commit the release was planned from. The release model comes
+# from the commit given.
 version_commit() {
-  local intents commit
+  local intents commit model_json
   local changelogs=()
-  intents="$(jq --raw-output '.paths.intents' "$model")"
+  model_json="$(git show "$1:$model")"
+  intents="$(jq --raw-output '.paths.intents' <<<"$model_json")"
   while IFS= read -r changelog; do
     changelogs+=("$changelog")
-  done < <(jq --raw-output '.release_units[].changelog // empty' "$model")
+  done < <(jq --raw-output '.release_units[].changelog // empty' <<<"$model_json")
   while IFS= read -r commit; do
     if ! git rev-parse --quiet --verify "$commit^1" >/dev/null; then
       continue
@@ -236,99 +246,191 @@ plan_from_parent() {
   git worktree remove --force "$work/planned-from"
 }
 
+# The intents pending in the checkout in the directory given.
 pending_intents() {
-  intentional status --json | jq '.intents | length'
+  intentional --directory "$1" status --json | jq '.intents | length'
 }
 
 # With pending intents, only the direct route tags, and its version commit
 # is a child of the run's checkout. With no intents, both routes tag the
-# version commit found in that checkout's history.
+# version commit found in that checkout's history. The checkout is the commit
+# given, checked out in the directory given.
 record_matches_checkout() {
-  local commit="$1" pending expected
-  pending="$(pending_intents)" || return 1
+  local commit="$1" checkout="$2" directory="$3" pending expected
+  pending="$(pending_intents "$directory")" || return 1
   if ((pending > 0)); then
     [[ "$route" == direct ]] || return 1
     expected="$(git rev-parse --verify "$commit^1" 2>/dev/null)" || return 1
-    [[ "$expected" == "$head" ]]
+    [[ "$expected" == "$checkout" ]]
   else
-    expected="$(version_commit "$head")" || return 1
+    expected="$(version_commit "$checkout")" || return 1
     [[ "$commit" == "$expected" ]]
   fi
 }
 
-# A rerun looks up the commit recorded by its own atomic push. If the
-# push never landed, the rerun can still cut normally at the current tip.
+# A record that fails validation is left alone, and the run starts nothing.
+decline_record() {
+  release_notice warning "$1 This run starts no release. Once no run of version.yml needs it, remove its cut record with: git push origin :$record_ref"
+  exit 0
+}
+
+# A rerun looks up the record of its own atomic push first. If the push never
+# landed, the rerun cuts as a first run does. A run CI's success started
+# checks the record against the commit it checked out from its event. A
+# dispatched run checks out the default branch's tip when its job starts,
+# which its own landed push has moved without starting CI, so it checks the
+# record against the commit CI tested that the record names, before it reads
+# the tip or CI.
 recover_cut() {
-  local tip="$1" record metadata commit marker tag tags found units release event_body
+  local tip="$1" record metadata commit checkout marker directory tag tags found units release release_plan_json mark
   if [[ -z "$run_id" ]]; then
     echo "No workflow run ID is available to recover a cut."
     return 0
   fi
-  record="$(remote_oid git "$cut_ref")"
+  record="$(remote_oid git "$record_ref")"
   if [[ -z "$record" ]]; then
     echo "Run $run_id has no recorded cut on origin."
     return 0
   fi
-  if ! git fetch --quiet origin "$cut_ref" || [[ "$(git rev-parse FETCH_HEAD)" != "$record" ]]; then
-    release_notice warning "Could not fetch the observed cut record for run $run_id. Check whether it changed during recovery."
+  if ! git fetch --quiet origin "$record_ref" || [[ "$(git rev-parse FETCH_HEAD)" != "$record" ]]; then
+    release_notice warning "Could not fetch the observed cut record $record_ref for run $run_id. Check whether it changed during recovery."
     exit 0
   fi
   metadata="$(git show --no-patch --format=%b "$record")"
-  read -r commit marker <<<"$metadata"
-  if ! record_matches_checkout "$commit"; then
-    release_notice warning "The recorded cut at ${commit:-an unspecified commit} does not match the release this run would tag from $head."
-    exit 0
+  read -r commit checkout marker <<<"$metadata"
+  if [[ -z "$commit" || -z "$checkout" ]]; then
+    decline_record "The cut record $record_ref does not name the commit it tagged and the commit its run checked out."
+  fi
+  if [[ "${GITHUB_EVENT_NAME:-}" != workflow_dispatch ]]; then
+    checkout="$head"
+  fi
+  if ! git rev-parse --quiet --verify "$checkout^{commit}" >/dev/null; then
+    decline_record "The cut record $record_ref names $checkout as the commit CI tested, which this checkout does not have."
+  fi
+  directory="."
+  if [[ "$checkout" != "$head" ]]; then
+    directory="$work/recorded-checkout"
+    rm -rf "$directory"
+    git worktree add --quiet --detach "$directory" "$checkout"
+  fi
+  if ! record_matches_checkout "$commit" "$checkout" "$directory"; then
+    decline_record "The recorded cut at $commit does not match the release this run would tag from $checkout."
   fi
   if ! git merge-base --is-ancestor "$commit" "$tip"; then
-    release_notice warning "The recorded cut at $commit is no longer on $default_branch."
-    exit 0
+    decline_record "The recorded cut at $commit is no longer on $default_branch."
+  fi
+  mark="$(remote_oid git "$mark_ref")"
+  if [[ "$mark" != "$commit" ]]; then
+    decline_record "$mark_name points to ${mark:-nothing}, not the recorded cut at $commit, so its release is no longer in flight."
   fi
   plan_from_parent "$commit"
   tags="$(jq --raw-output '.tags[].name' "$plan_file")"
   if [[ -z "$tags" ]]; then
-    release_notice warning "The plan for the recorded cut at $commit has no tags."
-    exit 0
+    decline_record "The plan for the recorded cut at $commit has no tags."
   fi
   while IFS= read -r tag; do
     found="$(remote_oid git "refs/tags/$tag^{}")"
     if [[ "$found" != "$commit" ]]; then
-      release_notice warning "Tag $tag on origin does not point to the recorded cut at $commit (found ${found:-no annotated tag})."
-      exit 0
+      decline_record "Tag $tag on origin does not point to the recorded cut at $commit (found ${found:-no annotated tag})."
     fi
   done <<<"$tags"
   git show "$commit:$plan_data" >"$work/landed-plan-data.json"
   units="$(units_of "$plan_file")"
   release="$(jq --raw-output '.[0].tag' <<<"$units")"
-  event_body="$(release_event "$work/landed-plan-data.json" "$units")"
+  release_plan_json="$(release_plan "$work/landed-plan-data.json" "$units")"
   cleanup_candidate "$marker"
-  echo "Reporting the already-tagged release $release at $commit for run $run_id."
-  report_release "$release" "$units" "$event_body" "$record"
+  echo "Starting the already-tagged release $release at $commit for run $run_id."
+  report_release "$release" "$release_plan_json" "$record"
   exit 0
+}
+
+# While a release is in flight, a cut tags nothing and leaves every intent
+# pending for the release that follows it, and says which release is in
+# flight and which run carries it.
+report_in_flight() {
+  local mark="$1" tags claim run line
+  # An annotated tag is listed with its commit as <tag>^{}.
+  tags="$(git ls-remote --tags origin | awk -v sha="$mark" '$1 == sha {
+    sub(/^refs\/tags\//, "", $2); sub(/\^\{\}$/, "", $2); printf "%s%s", sep, $2; sep = ", "
+  }')"
+  line="The release ${tags:-at $mark} is in flight: $mark_name points to $mark."
+  claim="$(remote_oid git "$(claim_ref "$mark")")"
+  if [[ -n "$claim" ]] && git fetch --quiet origin "$(claim_ref "$mark")" &&
+    run="$(recorded_run_id FETCH_HEAD)" && [[ -n "$run" ]]; then
+    line+=" Its run is $server/actions/runs/$run."
+  else
+    line+=" No run of release.yml has claimed it yet: $server/actions/workflows/release.yml"
+  fi
+  release_notice notice "$line This cut tags nothing and leaves the pending intents for the next release, which version.yml cuts when this one ends or is abandoned."
+}
+
+# A dispatched run cuts only once CI's newest run for a push of the commit
+# it checked out has succeeded, as a run CI's success started does, and
+# otherwise exits. The runs of every workflow for the commit are read, every
+# page of them, and matched by the CI workflow's name.
+cut_after_ci() {
+  local commit="$1" runs latest status conclusion url
+  if ! runs="$(gh api --paginate --method GET "repos/$GITHUB_REPOSITORY/actions/runs" \
+    -f event=push -f branch="$default_branch" -f head_sha="$commit" -F per_page=100)"; then
+    echo "Could not read the runs of $CI_WORKFLOW for $commit." >&2
+    exit 1
+  fi
+  # gh writes each page as a JSON object of its own.
+  latest="$(jq --slurp --compact-output --arg name "$CI_WORKFLOW" \
+    '[.[].workflow_runs[] | select(.name == $name)] | sort_by(.created_at, .id) | last // empty' <<<"$runs")"
+  if [[ -z "$latest" ]]; then
+    echo "$CI_WORKFLOW has no run for a push of $commit, so this run cuts nothing. The cut that follows a passing run of $CI_WORKFLOW cuts."
+    exit 0
+  fi
+  status="$(jq --raw-output '.status' <<<"$latest")"
+  conclusion="$(jq --raw-output '.conclusion // ""' <<<"$latest")"
+  url="$(jq --raw-output '.html_url' <<<"$latest")"
+  if [[ "$status" != completed ]]; then
+    echo "$CI_WORKFLOW is $status for $commit ($url), so this run cuts nothing. The run its success starts cuts."
+    exit 0
+  fi
+  if [[ "$conclusion" != success ]]; then
+    echo "$CI_WORKFLOW ended $conclusion for $commit ($url), so this run cuts nothing. The cut that follows a fix cuts."
+    exit 0
+  fi
+  echo "$CI_WORKFLOW succeeded for $commit: $url"
 }
 
 git fetch --quiet origin "refs/heads/$default_branch"
 head="$(git rev-parse HEAD)"
 tip="$(git rev-parse FETCH_HEAD)"
+# intentional-release/candidate as this cut found it. A rerun's recovery
+# reads it from its record instead.
+marker_was=""
 if ((attempt > 1)); then
   recover_cut "$tip"
 fi
+
+mark="$(remote_oid git "$mark_ref")"
+if [[ -n "$mark" ]]; then
+  report_in_flight "$mark"
+  exit 0
+fi
+
 if [[ "$head" != "$tip" ]]; then
   echo "$default_branch has moved on from $head to $tip; the run for its newer commit cuts instead."
   exit 0
 fi
 
-# intentional-release/next as this cut found it. The cut updates it only if no one else
-# has since.
-release_branch_was=""
-marker_was=""
-if [[ "$route" == pull-request ]]; then
-  release_branch_was="$(remote_oid git "$release_ref")"
-  if uses_workflow_token "$plan_data"; then
-    marker_was="$(remote_oid git "$candidate_ref")"
-  fi
+if [[ "${GITHUB_EVENT_NAME:-}" == workflow_dispatch ]]; then
+  : "${CI_WORKFLOW:?a dispatched cut needs the name of the CI workflow}"
+  cut_after_ci "$head"
 fi
 
-pending="$(pending_intents)"
+# intentional-release/next as this cut found it. The cut updates it only if
+# no one else has since.
+release_branch_was=""
+if [[ "$route" == pull-request ]]; then
+  release_branch_was="$(remote_oid git "$release_ref")"
+  marker_was="$(remote_oid git "$candidate_ref")"
+fi
+
+pending="$(pending_intents .)"
 
 if ((pending > 0)); then
   echo "Applying $pending pending intents."
@@ -345,7 +447,8 @@ if ((pending > 0)); then
     direct)
       # The release hooks of the version commit are checked before it lands.
       bash "$here/hooks.sh" . direct
-      # The version commit and its tags land together, or not at all.
+      # The version commit, its tags and the in-flight mark land together, or
+      # not at all.
       tag_and_push "$plan_file" . direct "HEAD:refs/heads/$default_branch"
       echo "Released: $subject"
       ;;
@@ -393,20 +496,14 @@ if ((pending > 0)); then
         [[ "$(git rev-parse "$release_branch_was^{tree}")" == "$(git rev-parse 'HEAD^{tree}')" ]] &&
         [[ "$(git rev-parse "$release_branch_was^1")" == "$(git rev-parse 'HEAD^1')" ]]; then
         echo "$release_branch already holds this release."
-        if uses_workflow_token "$plan_data" && [[ "$marker_was" != "$release_branch_was" ]]; then
+        if [[ "$marker_was" != "$release_branch_was" ]]; then
           push_cut candidate "$release_branch_was" "${candidate_ref#refs/heads/}" \
             --force-with-lease="$candidate_ref:$marker_was" origin "$release_branch_was:$candidate_ref"
         fi
       else
-        options=(--atomic --force-with-lease="$release_ref:$release_branch_was")
-        refs=("HEAD:$release_ref")
-        branches="$release_branch"
-        if uses_workflow_token "$plan_data"; then
-          options+=(--force-with-lease="$candidate_ref:$marker_was")
-          refs+=("HEAD:$candidate_ref")
-          branches+=" and ${candidate_ref#refs/heads/}"
-        fi
-        push_cut candidate "$(git rev-parse HEAD)" "$branches" "${options[@]}" origin "${refs[@]}"
+        push_cut candidate "$(git rev-parse HEAD)" "$release_branch and ${candidate_ref#refs/heads/}" \
+          --atomic --force-with-lease="$release_ref:$release_branch_was" --force-with-lease="$candidate_ref:$marker_was" \
+          origin "HEAD:$release_ref" "HEAD:$candidate_ref"
         echo "Pushed $release_branch: $subject"
       fi
       output pull-request true

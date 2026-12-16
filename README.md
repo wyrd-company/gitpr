@@ -14,49 +14,22 @@ so every worktree and clone can use the same records without a server.
 
 ## Versioning and release
 
-[Intentional](https://github.com/wyrd-company/intentional) is the version and
-release authority for this repo. It is a tag-only release unit: `go.mod`
-carries no version and is never rewritten, and the release version lives
-entirely in bare `X.Y.Z` Git tags (no `v` prefix).
+[Intentional](https://intentional.foo/) versions gitpr through bare `X.Y.Z` Git tags. Record a change with `intentional add` and use `intentional status` or `intentional plan` to see the pending intents and the next version.
 
-- `intentional add` records an intent for the next release
-- `intentional status` / `intentional plan` show pending intents and the
-  computed next version
-- When CI succeeds for a push to `main`, Intentional Release's `version.yml`
-  applies the pending intents, commits the version and creates the release tag
-  (`intentional apply` and `intentional tag`, run by the release chain)
+When CI succeeds for a push to `main`, the **Version** workflow applies the pending intents, commits the version, tags it and starts the **Release** workflow. GoReleaser builds each binary. The chain packages and tests each archive on its native runner, publishes the GitHub Release with notes from `CHANGELOG.md`, and updates the `gitpr` formula in the `wyrd-company/homebrew-tools` tap. The **Release rehearsal** runs for pull requests from branches of this repository, pushes to `main`, and on a weekly schedule.
 
-The release chain (`.github/workflows/version.yml`, `release.yml`, `smoke.yml`,
-`publish-*.yml`) then builds each archive with `.github/actions/build-release`
-(GoReleaser builds the binary; the action archives it), smoke tests it on its
-native runner with `.github/actions/smoke-release`, creates the GitHub Release
-and updates the `gitpr` formula in the `wyrd-company/homebrew-tools` tap with
-`.github/actions/homebrew-formula`. `rehearse.yml` runs the same builds and
-smoke tests on every pull request, push to `main` and week. The release notes
-come from `CHANGELOG.md`. The docs unit's tag (`gitpr-docs@<version>`) can point
-at the same commit as the release tag.
-
-Separately, [`tagver`](https://github.com/wyrd-company/tagver) stamps the
-currently tagged version into `gitpr --version` at build time:
+[`tagver`](https://github.com/wyrd-company/tagver) stamps the currently tagged version into `gitpr --version` at build time:
 
 ```bash
 task version
 task version:json
 ```
 
-### Recover Homebrew publication
-
-Use Retry on the release's Intentional Release check: it runs the failed
-`publish-homebrew.yml` step again from the staged release files.
+To recover a failed release, open its **Release** run under **Actions** and choose **Re-run jobs** → **Re-run failed jobs**. See [Recover a standalone release](https://intentional.foo/docs/release/recover-standalone/) for retry and abandon.
 
 ## Publishing docs
 
-The public docs live in `docs/user/` and publish to wyrd.foo. The
-`Publish to wyrd.foo` workflow is a release hook of the release chain: it runs
-as a step of each release that carries the code unit (`<version>`) or the docs
-unit (`gitpr-docs@<version>`), at that unit's tag, and on a manual run with the
-tag or commit as `ref`. A push to `main` does not publish. A docs-only fix is a `gitpr-docs` intent: it releases the
-docs unit on its own.
+The **Release** workflow calls **Publish to wyrd.foo** for each code or docs unit in the release and gives it that unit's tag. A docs-only fix takes a `gitpr-docs` intent and publishes from a `gitpr-docs@<version>` tag. To run the publisher by hand, pass a tag or commit as `ref`.
 
 ## Installation
 

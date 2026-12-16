@@ -1,5 +1,4 @@
 {
-  "level": "tracked",
   "targets": {
     "github-release": {
       "kind": "github-release",
@@ -24,29 +23,25 @@
       "release_unit": "gitpr-docs",
       "follows": [
         "github-release"
-      ]
+      ],
+      "tag_input": "ref"
     },
     "product-page": {
       "release_unit": "gitpr",
       "follows": [
         "github-release"
-      ]
+      ],
+      "tag_input": "ref"
     }
   },
   "environments": [],
-  "gates": [
-    "all-smoked",
-    "release-order",
-    "publish-verification",
-    "release-complete"
-  ],
   "workflows": {
-    "built": "release.yml",
+    "built": "build.yml",
     "smoked:github-release": "smoke.yml",
     "smoked:homebrew": "smoke.yml",
     "published:github-release": "publish-github-release.yml",
     "published:homebrew": "publish-homebrew.yml",
-    "ran:docs": "run-docs.yml",
-    "ran:product-page": "run-product-page.yml"
+    "ran:docs": "publish-docs.yml",
+    "ran:product-page": "publish-docs.yml"
   }
 }

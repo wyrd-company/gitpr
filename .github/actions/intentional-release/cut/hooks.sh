@@ -11,10 +11,12 @@
 # intentional-release/next, which the release pull request merges; landed, the commit
 # that landed the release pull request, which the cut is about to tag.
 #
-# A release hook's workflow declares workflow_call with no required input,
-# and starts on no tag push, no tag's creation and no GitHub Release. When a
-# hook's workflow breaks that, or it, its run-<hook>.yml or the plan data
-# cannot be read, hooks.sh writes an error for each problem and exits 1.
+# Each hook's workflow declares workflow_call with no required inputs and
+# declares any input it takes for its release unit's tag as a string. It
+# starts on no tag push, tag creation or GitHub Release. The check walks
+# local reusable-workflow calls to check GitHub's count and depth limits.
+# The hook call must pass each required secret and use declared names.
+# A refusal writes an error and exits 1.
 # When HOOKS_REFUSALS names a file, it also writes each problem there as a
 # line of Markdown. For every other workflow that starts on a tag push, a
 # tag's creation or a GitHub Release, or that cannot be read as YAML, it
@@ -57,6 +59,8 @@ triggers() {
         tag_create: ($on | has("create")),
         release: ($on | has("release")),
         call: ($on | has("workflow_call")),
+        inputs: ($on.workflow_call.inputs // {}),
+        secrets: ($on.workflow_call.secrets // {}),
         required_inputs: [
           ($on.workflow_call | if type == "object" then (.inputs // {}) else {} end)
           | to_entries[] | select(.value | type == "object" and .required == true) | .key]
@@ -78,62 +82,112 @@ refuse() {
   fi
 }
 
-level="tracked"
-hooks="{}"
-# The plan data is exactly one JSON object. jq reads an empty or
-# whitespace-only file as no value at all, so it is read whole with --slurp.
-if [[ -f "$plan_data" ]]; then
-  if plan="$(jq --compact-output --slurp '
-      if length == 1 and (.[0] | type) == "object"
-      then .[0] | {level: (.level // "tracked"), hooks: (.hooks // {})}
-      else error("not one JSON object") end' "$plan_data" 2>/dev/null)"; then
-    level="$(jq --raw-output '.level' <<<"$plan")"
-    hooks="$(jq --compact-output '.hooks' <<<"$plan")"
-  else
-    refuse ".github/intentional/plan.json" "version.yml cannot read .github/intentional/plan.json as one JSON object, so it cannot check the release hooks. Apply the release chain template again."
-  fi
+# The standalone plan names each hook's own workflow under its ran: step.
+# Read exactly one object, even if there are no hooks.
+if ! plan="$(jq --compact-output --slurp '
+    if length == 1 and (.[0] | type) == "object"
+    then .[0] else error("not one JSON object") end' "$plan_data" 2>/dev/null)"; then
+  refuse ".github/intentional/plan.json" "version.yml cannot read the standalone plan as one JSON object, so it cannot check the release hooks. Apply the release chain template again."
+  exit 1
 fi
 
-# The workflow file of each release hook, from the hook job of its
-# run-<hook>.yml at this commit.
-declare -A hook_of=()
+declare -A hooked_files=()
+declare -A call_depth=()
+workflow_jobs() {
+  yq --output-format=json '.jobs' "$1" 2>/dev/null
+}
+
+called_jobs() {
+  jq --raw-output 'to_entries[] | select(.value.uses != null) | [.key, .value.uses] | @tsv'
+}
+
+# The caller is level one. Charge each distinct called workflow once, but
+# visit its children again when reached by a deeper path. External workflow
+# references count once each; only GitHub checks what they call in turn.
+check_call() {
+  local uses="$1" depth="$2" path="$3" caller="$4"
+  local previous="${call_depth[$uses]:-0}" child_calls job child
+  if ((depth > 10)); then
+    refuse "$path" "$caller reaches $uses at reusable-workflow level $depth. GitHub allows at most ten levels including release.yml."
+    return
+  fi
+  if ((previous == 0 && ${#call_depth[@]} >= 50)); then
+    refuse "$path" "$caller reaches $uses past GitHub's limit of 50 unique reusable workflows."
+    return
+  fi
+  if ((previous >= depth)); then
+    return
+  fi
+  call_depth["$uses"]="$depth"
+  if [[ "$uses" == ./.github/workflows/* ]]; then
+    if ! child_calls="$(workflow_jobs "$directory/${uses#./}" | called_jobs)"; then
+      refuse "$path" "$caller calls $uses, whose jobs version.yml cannot read. Fix the workflow path or its YAML."
+      return
+    fi
+    while IFS=$'\t' read -r job child; do
+      [[ -n "$job" ]] || continue
+      check_call "$child" "$((depth + 1))" "$path" "$caller"
+    done <<<"$child_calls"
+  fi
+}
+
+if release_jobs="$(workflow_jobs "$workflows/release.yml")" &&
+  release_calls="$(called_jobs <<<"$release_jobs")"; then
+  while IFS=$'\t' read -r job uses; do
+    [[ -n "$job" && "$job" != hook-* ]] || continue
+    check_call "$uses" 2 ".github/workflows/release.yml" "The release job $job"
+  done <<<"$release_calls"
+else
+  refuse ".github/workflows/release.yml" "version.yml cannot read release.yml's jobs. Apply the release chain template again."
+  exit 1
+fi
+
 while IFS= read -r name; do
   [[ -n "$name" ]] || continue
-  wrapper=".github/workflows/run-$name.yml"
-  if [[ ! -f "$directory/$wrapper" ]]; then
-    refuse "$wrapper" "The release hook $name has no workflow $wrapper. Apply the release chain template again."
+  file="$(jq --raw-output --arg step "ran:$name" '.workflows[$step] // ""' <<<"$plan")"
+  if [[ ! "$file" =~ ^[A-Za-z0-9._-]+\.ya?ml$ ]]; then
+    refuse ".github/intentional/plan.json" "The release hook $name does not name a workflow of this repository. Apply the release chain template again."
     continue
   fi
-  if ! uses="$(yq '.jobs.hook.uses // ""' "$directory/$wrapper" 2>/dev/null)"; then
-    refuse "$wrapper" "version.yml cannot read $wrapper as YAML, so it cannot check the release hook $name. Apply the release chain template again."
+  path=".github/workflows/$file"
+  hooked_files["$file"]=1
+  if [[ ! -f "$directory/$path" ]]; then
+    refuse "$path" "The release hook $name runs $path, which does not exist."
     continue
   fi
-  file="${uses#./.github/workflows/}"
-  if [[ "$uses" == "$file" || -z "$file" || "$file" == */* ]]; then
-    refuse "$wrapper" "The hook job of $wrapper calls $uses, which is not a workflow of this repository. Apply the release chain template again."
-    continue
-  fi
-  if [[ ! -f "$workflows/$file" ]]; then
-    refuse ".github/workflows/$file" "The release hook $name runs .github/workflows/$file, which does not exist."
-    continue
-  fi
-  hook_of["$file"]="$name"
-done < <(jq --raw-output 'keys[]' <<<"$hooks")
-
-for hooked in "${!hook_of[@]}"; do
-  name="${hook_of[$hooked]}"
-  path=".github/workflows/$hooked"
-  if ! on="$(triggers "$workflows/$hooked")"; then
-    refuse "$path" "version.yml cannot read $path, the workflow of the release hook $name, as YAML. Fix its syntax, so run-$name.yml can call it."
+  if ! on="$(triggers "$directory/$path")"; then
+    refuse "$path" "version.yml cannot read $path, the workflow of the release hook $name, as YAML."
     continue
   fi
   if [[ "$(jq '.call' <<<"$on")" != true ]]; then
-    refuse "$path" "$path, the workflow of the release hook $name, does not declare workflow_call. Add workflow_call to its on: key, so run-$name.yml can call it."
+    refuse "$path" "$path, the workflow of the release hook $name, does not declare workflow_call. Add it to the on: key so release.yml can call it."
   fi
   required="$(jq --raw-output '.required_inputs | join(", ")' <<<"$on")"
   if [[ -n "$required" ]]; then
-    refuse "$path" "$path, the workflow of the release hook $name, declares required workflow_call inputs: $required. Make them optional, because run-$name.yml passes no inputs."
+    refuse "$path" "$path, the workflow of the release hook $name, declares required workflow_call inputs: $required. Make them optional."
   fi
+  tag_input="$(jq --raw-output --arg name "$name" '.hooks[$name].tag_input // ""' <<<"$plan")"
+  if [[ -n "$tag_input" ]] && ! jq --exit-status --arg input "$tag_input" '.inputs[$input].type == "string"' <<<"$on" >/dev/null; then
+    refuse "$path" "The release hook $name passes its tag to $tag_input. Declare that input as an optional string under on.workflow_call.inputs in $path."
+  fi
+  # Match release.yml's job ID encoding and check the keys actually passed by
+  # that call. Different hooks can call the same workflow with different keys.
+  job="hook-${name//_/__}"
+  job="${job//./_d}"
+  mismatch="$(jq --raw-output --argjson jobs "$release_jobs" --arg job "$job" '
+    ($jobs[$job].secrets // {} | keys | map(ascii_upcase)) as $passed
+    | (.secrets | keys | map(ascii_upcase)) as $declared
+    | [.secrets | to_entries[] | select(.value | type == "object" and .required == true) | .key | ascii_upcase] as $required
+    | (($passed - $declared) | select(length > 0) |
+        "passes undeclared secrets: \(join(", ")). Declare them under on.workflow_call.secrets or remove them from secrets=."),
+      (($required - $passed) | select(length > 0) |
+        "omits required secrets: \(join(", ")). Name them in secrets= or make them optional under on.workflow_call.secrets.")
+  ' <<<"$on")"
+  while IFS= read -r problem; do
+    [[ -n "$problem" ]] || continue
+    refuse "$path" "The release hook $name $problem"
+  done <<<"$mismatch"
+  check_call "./$path" 2 "$path" "The release hook $name"
   if [[ "$(jq '.tag_push' <<<"$on")" == true ]]; then
     refuse "$path" "$path, the workflow of the release hook $name, starts on a tag push. Remove its push trigger, or give push a branches filter and no tags, so it runs once for each release, inside it."
   fi
@@ -143,13 +197,10 @@ for hooked in "${!hook_of[@]}"; do
   if [[ "$(jq '.release' <<<"$on")" == true ]]; then
     refuse "$path" "$path, the workflow of the release hook $name, starts on a GitHub Release. Remove its release trigger; the hook runs in each release instead."
   fi
-done
+done < <(jq --raw-output '(.hooks // {}) | keys[]' <<<"$plan")
 
-case "$level" in
-  proven | gated) tag_effect="At the ${level^} level the release authority's push of a tag starts it when its filter matches the tag, outside the release and before its build." ;;
-  *) tag_effect="At the ${level^} level the chain's tags start no workflow, because version.yml pushes them with its GITHUB_TOKEN." ;;
-esac
-release_effect="The chain's GitHub Releases start no workflow at any level, because the publish workflow publishes them with its GITHUB_TOKEN."
+tag_effect="The chain's tags start no workflow, because version.yml pushes them with its GITHUB_TOKEN."
+release_effect="The chain's GitHub Releases start no workflow, because the publish workflow publishes them with its GITHUB_TOKEN."
 advice="A workflow meant to run for each release is a release hook: see https://intentional.foo/docs/release/hooks/"
 
 warn() {
@@ -162,7 +213,7 @@ warn() {
 shopt -s nullglob
 for path in "$workflows"/*.yml "$workflows"/*.yaml; do
   file="${path#"$workflows"/}"
-  [[ -z "${hook_of[$file]:-}" ]] || continue
+  [[ -z "${hooked_files[$file]:-}" ]] || continue
   if ! on="$(triggers "$path")"; then
     warn ".github/workflows/$file" ".github/workflows/$file cannot be read as YAML, so version.yml cannot tell whether it starts on a tag or a GitHub Release, and GitHub runs it on no event until its syntax is fixed. It is not a release hook, so the cut goes on."
     continue

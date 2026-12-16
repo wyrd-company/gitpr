@@ -1,10 +1,7 @@
 #!/usr/bin/env python3
-"""Writes one gitpr release archive: the binary, README.md and CHANGELOG.md, flat.
+"""Write the executable, changelog, README and dependency license to a gitpr archive.
 
-The files, their order and the archive names match the archives GoReleaser's
-default archive settings wrote until 0.4.2, so the Homebrew formula's URLs and
-users' scripts keep working. Every entry carries SOURCE_DATE_EPOCH as its time,
-and no owner, so the same commit builds the same archive.
+Every entry uses SOURCE_DATE_EPOCH as its time and has no owner.
 """
 import argparse
 import gzip
@@ -24,9 +21,9 @@ def main() -> int:
     args = parser.parse_args()
     epoch = int(os.environ["SOURCE_DATE_EPOCH"])
     executable = os.path.basename(args.binary)
-    # CHANGELOG.md, README.md, then the binary: GoReleaser's order.
     entries = [
         ("CHANGELOG.md", "CHANGELOG.md", 0o644),
+        ("LICENSES/bitset-BSD-3-Clause.txt", "LICENSES/bitset-BSD-3-Clause.txt", 0o644),
         ("README.md", "README.md", 0o644),
         (executable, args.binary, 0o755),
     ]

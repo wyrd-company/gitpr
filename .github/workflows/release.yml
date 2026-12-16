@@ -1,292 +1,165 @@
 # Rendered by Intentional Release's release-chain template. Apply the template again to change it.
 #
-# The step built. Intentional Release dispatches this workflow first for each
-# release, at the release's version tag. It verifies the release with
-# `intentional verify`, builds the tagged commit once, stages the files each
-# publish target ships on the release's draft GitHub Release, and reports
-# them, with their SHA-256 digests, as the result of built. To retry a failed
-# build, use Retry on the Intentional Release check.
-name: Release build
+# One run of this workflow carries a release on the standalone chain, from its
+# build to its end. version.yml starts it at the version tag of the release
+# unit named first in the release's plan, so every workflow it calls comes from
+# the tagged commit. Each job calls one step's workflow, and the plan decides
+# which jobs the release runs. To retry a failed release, re-run the run's
+# failed jobs: only they and the jobs after them run again, with the build
+# that was tested. To give up on a release, run abandon.yml with its version
+# tag.
+name: Release
 
 on:
   workflow_dispatch:
     inputs:
       release:
-        description: The release's version tag. Run the workflow at that tag.
+        description: The release's version tag, of the release unit named first in its plan. Run the workflow at that tag.
         required: true
         type: string
-      step:
-        description: The step to run, built.
+      plan:
+        description: The release's plan, as JSON on one line, as version.yml passes it.
         required: true
         type: string
-        default: built
 
-permissions:
-  contents: read
+# One run of this workflow or of abandon.yml at a time, every re-run attempt
+# included. GitHub keeps up to 100 others waiting, in the order they arrived,
+# and cancels a new run beyond that.
+concurrency:
+  group: intentional-release
+  cancel-in-progress: false
+  queue: max
+
+permissions: {}
 
 jobs:
-  describe:
-    name: Verify the release
+  claim:
+    name: Claim the release
     runs-on: ubuntu-latest
     permissions:
-      checks: read # links the Intentional Release check when the step must run again
-      contents: read
+      contents: write # creates and deletes the release's claim, a custom ref
     outputs:
-      stopped: ${{ steps.verify.outputs.answer == 'stop' }}
-      commit: ${{ steps.describe.outputs.commit }}
-      targets: ${{ steps.describe.outputs.targets }}
+      claimed: ${{ steps.claim.outputs.claimed }}
+      tags: ${{ steps.claim.outputs.tags }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          fetch-depth: 0
-      - name: Check the step
+          sparse-checkout: .github/actions/intentional-release
+      - id: claim
         env:
-          STEP: ${{ inputs.step }}
-        run: |
-          if [[ "$STEP" != built ]]; then
-            echo "::error::release.yml runs the step built, not $STEP."
-            exit 1
-          fi
-      - id: verify
-        uses: ./.github/actions/intentional-release/verify
-        with:
-          release: ${{ inputs.release }}
-          step: ${{ inputs.step }}
-      - id: describe
-        if: steps.verify.outputs.answer == 'run'
-        uses: ./.github/actions/intentional-release/describe
-        with:
-          release: ${{ inputs.release }}
+          GH_TOKEN: ${{ github.token }}
+          RELEASE: ${{ inputs.release }}
+          PLAN: ${{ inputs.plan }}
+        run: bash .github/actions/intentional-release/release/claim.sh "$RELEASE" "$PLAN"
 
   build:
-    # The GitHub Release's files, from this repository's build action.
-    name: Build ${{ matrix.name }}
-    needs: describe
-    if: needs.describe.outputs.stopped != 'true' && contains(fromJSON(needs.describe.outputs.targets), 'github-release')
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - name: "linux_x86_64"
-            runner: "ubuntu-latest"
-          - name: "linux_arm64"
-            runner: "ubuntu-latest"
-          - name: "darwin_arm64"
-            runner: "ubuntu-latest"
-          - name: "darwin_x86_64"
-            runner: "ubuntu-latest"
-          - name: "windows_x86_64"
-            runner: "ubuntu-latest"
-          - name: "windows_arm64"
-            runner: "ubuntu-latest"
-    runs-on: ${{ matrix.runner }}
+    needs: claim
+    if: needs.claim.outputs.claimed == 'true'
     permissions:
-      checks: read # links the Intentional Release check when the step must run again
-      contents: read
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - id: verify
-        uses: ./.github/actions/intentional-release/verify
-        with:
-          release: ${{ inputs.release }}
-          step: ${{ inputs.step }}
-      - name: Build
-        if: steps.verify.outputs.answer == 'run'
-        uses: "./.github/actions/build-release"
-        with:
-          target: ${{ matrix.name }}
-          output-directory: ${{ runner.temp }}/release-files
-      - if: steps.verify.outputs.answer == 'run'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: release-files-${{ matrix.name }}
-          path: ${{ runner.temp }}/release-files/
-          if-no-files-found: error
-          # Keep every build's files for 30 days so the prepare job can
-          # download them again when failed jobs are re-run.
-          retention-days: 30
+      contents: write # stages the files on the draft GitHub Release
+      id-token: write # attests the staged files' build provenance in a public repository
+      attestations: write
+    uses: ./.github/workflows/build.yml
+    with:
+      release: ${{ inputs.release }}
 
-  prepare:
-    name: Prepare the staged files
-    needs: [describe, build]
+  smoke-github-release:
+    needs: [claim, build]
     if: >-
-      always() && needs.describe.result == 'success' && needs.describe.outputs.stopped != 'true' &&
-      (needs.build.result == 'success' || needs.build.result == 'skipped')
-    runs-on: ubuntu-latest
+      !failure() && !cancelled() && needs.claim.outputs.claimed == 'true' && needs.build.result == 'success' &&
+      fromJSON(inputs.plan).targets['github-release'].kind == 'github-release'
     permissions:
-      checks: read # links the Intentional Release check when the step must run again
-      contents: read
-    outputs:
-      stopped: ${{ steps.verify.outputs.answer == 'stop' }}
-      staging-tag: ${{ steps.describe.outputs.staging-tag }}
-    env:
-      TARGETS: ${{ needs.describe.outputs.targets }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          fetch-depth: 0
-      - id: verify
-        uses: ./.github/actions/intentional-release/verify
-        with:
-          release: ${{ inputs.release }}
-          step: ${{ inputs.step }}
-      - id: describe
-        if: steps.verify.outputs.answer == 'run'
-        uses: ./.github/actions/intentional-release/describe
-        with:
-          release: ${{ inputs.release }}
-      - name: Prepare the staging folder and release notes
-        if: steps.verify.outputs.answer == 'run'
-        env:
-          NOTES: ${{ steps.describe.outputs.notes }}
-        run: |
-          mkdir -p "$RUNNER_TEMP/prepared-release/files"
-          echo "STAGED=$RUNNER_TEMP/prepared-release/files" >>"$GITHUB_ENV"
-          cp -- "$NOTES" "$RUNNER_TEMP/prepared-release/release-notes.md"
-      - name: Download the linux_x86_64 build
-        if: steps.verify.outputs.answer == 'run' && contains(fromJSON(env.TARGETS), 'github-release')
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: release-files-linux_x86_64
-          path: ${{ runner.temp }}/builds/linux_x86_64
-      - name: Download the linux_arm64 build
-        if: steps.verify.outputs.answer == 'run' && contains(fromJSON(env.TARGETS), 'github-release')
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: release-files-linux_arm64
-          path: ${{ runner.temp }}/builds/linux_arm64
-      - name: Download the darwin_arm64 build
-        if: steps.verify.outputs.answer == 'run' && contains(fromJSON(env.TARGETS), 'github-release')
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: release-files-darwin_arm64
-          path: ${{ runner.temp }}/builds/darwin_arm64
-      - name: Download the darwin_x86_64 build
-        if: steps.verify.outputs.answer == 'run' && contains(fromJSON(env.TARGETS), 'github-release')
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: release-files-darwin_x86_64
-          path: ${{ runner.temp }}/builds/darwin_x86_64
-      - name: Download the windows_x86_64 build
-        if: steps.verify.outputs.answer == 'run' && contains(fromJSON(env.TARGETS), 'github-release')
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: release-files-windows_x86_64
-          path: ${{ runner.temp }}/builds/windows_x86_64
-      - name: Download the windows_arm64 build
-        if: steps.verify.outputs.answer == 'run' && contains(fromJSON(env.TARGETS), 'github-release')
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: release-files-windows_arm64
-          path: ${{ runner.temp }}/builds/windows_arm64
-      - name: Collect the GitHub Release's files and write SHA256SUMS
-        if: steps.verify.outputs.answer == 'run' && contains(fromJSON(env.TARGETS), 'github-release')
-        env:
-          BUILDS: "linux_x86_64 linux_arm64 darwin_arm64 darwin_x86_64 windows_x86_64 windows_arm64"
-        run: bash .github/actions/intentional-release/builds/collect.sh
-      - name: Write the Homebrew formula
-        if: steps.verify.outputs.answer == 'run' && contains(fromJSON(env.TARGETS), 'homebrew')
-        uses: "./.github/actions/homebrew-formula"
-        with:
-          release: ${{ steps.describe.outputs.staging-tag }}
-          version: ${{ fromJSON(steps.describe.outputs.versions)['gitpr'] }}
-          files-directory: ${{ env.STAGED }}/github-release
-          output: ${{ env.STAGED }}/homebrew/gitpr.rb
-      - name: Save the prepared files for the staging job
-        if: steps.verify.outputs.answer == 'run'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: prepared-release-files
-          path: ${{ runner.temp }}/prepared-release/
-          if-no-files-found: error
-          overwrite: true
-          retention-days: 30
+      contents: write # GitHub lists draft releases only to callers with push access.
+    uses: ./.github/workflows/smoke.yml
+    with:
+      release: ${{ inputs.release }}
+      step: "smoked:github-release"
+      staged: ${{ needs.build.outputs.staged }}
 
-  stage:
-    name: Stage
-    needs: prepare
-    if: needs.prepare.outputs.stopped != 'true'
-    runs-on: ubuntu-latest
+  smoke-homebrew:
+    needs: [claim, build]
+    if: >-
+      !failure() && !cancelled() && needs.claim.outputs.claimed == 'true' && needs.build.result == 'success' &&
+      fromJSON(inputs.plan).targets['homebrew'].kind == 'homebrew'
     permissions:
-      checks: read # links the Intentional Release check when the step must run again
+      contents: write # GitHub lists draft releases only to callers with push access.
+    uses: ./.github/workflows/smoke.yml
+    with:
+      release: ${{ inputs.release }}
+      step: "smoked:homebrew"
+      staged: ${{ needs.build.outputs.staged }}
+
+  publish-github-release:
+    needs: [claim, build, smoke-github-release, smoke-homebrew]
+    if: >-
+      !failure() && !cancelled() && needs.claim.outputs.claimed == 'true' && needs.build.result == 'success' &&
+      fromJSON(inputs.plan).targets['github-release'].kind == 'github-release'
+    permissions:
       contents: write
-    outputs:
-      stopped: ${{ steps.verify.outputs.answer == 'stop' }}
-      result: ${{ steps.stage.outputs.result }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          sparse-checkout: .github/actions/intentional-release
-      - id: verify
-        uses: ./.github/actions/intentional-release/verify
-        with:
-          release: ${{ inputs.release }}
-          step: ${{ inputs.step }}
-      - name: Download the prepared files
-        if: steps.verify.outputs.answer == 'run'
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: prepared-release-files
-          path: ${{ runner.temp }}/prepared-release
-      - name: Ensure the staging folder exists for target-free releases
-        if: steps.verify.outputs.answer == 'run'
-        run: mkdir -p "$RUNNER_TEMP/prepared-release/files"
-      - id: stage
-        name: Stage the files on the draft GitHub Release
-        if: steps.verify.outputs.answer == 'run'
-        uses: ./.github/actions/intentional-release/stage
-        with:
-          release: ${{ needs.prepare.outputs.staging-tag }}
-          directory: ${{ runner.temp }}/prepared-release/files
-          notes: ${{ runner.temp }}/prepared-release/release-notes.md
+    uses: ./.github/workflows/publish-github-release.yml
+    with:
+      release: ${{ inputs.release }}
+      staged: ${{ needs.build.outputs.staged }}
 
-  report:
-    name: Report
-    needs: [describe, build, prepare, stage]
-    # Whether the work succeeded or failed, unless dispatch verification
-    # stopped it.
+  publish-homebrew:
+    needs: [claim, build, smoke-github-release, smoke-homebrew, publish-github-release]
     if: >-
-      always() && needs.describe.outputs.stopped != 'true' && needs.prepare.outputs.stopped != 'true' &&
-      needs.stage.outputs.stopped != 'true'
+      !failure() && !cancelled() && needs.claim.outputs.claimed == 'true' && needs.build.result == 'success' &&
+      fromJSON(inputs.plan).targets['homebrew'].kind == 'homebrew'
+    permissions:
+      contents: write
+    uses: ./.github/workflows/publish-homebrew.yml
+    with:
+      release: ${{ inputs.release }}
+      staged: ${{ needs.build.outputs.staged }}
+    secrets:
+      FORMULAE_PUBLISH_KEY: ${{ secrets.FORMULAE_PUBLISH_KEY }}
+
+  hook-docs:
+    needs: [claim, build, smoke-github-release, smoke-homebrew, publish-github-release]
+    if: >-
+      !failure() && !cancelled() && needs.claim.outputs.claimed == 'true' && needs.build.result == 'success' &&
+      fromJSON(inputs.plan).hooks['docs'].release_unit == 'gitpr-docs'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/publish-docs.yml
+    with:
+      "ref": ${{ fromJSON(needs.claim.outputs.tags)['gitpr-docs'] }}
+    secrets:
+      WYRD_TOOLS_DOCS_PUBLISHER_APP_ID: ${{ secrets.WYRD_TOOLS_DOCS_PUBLISHER_APP_ID }}
+      WYRD_TOOLS_DOCS_PUBLISHER_PRIVATE_KEY: ${{ secrets.WYRD_TOOLS_DOCS_PUBLISHER_PRIVATE_KEY }}
+
+  hook-product-page:
+    needs: [claim, build, smoke-github-release, smoke-homebrew, publish-github-release]
+    if: >-
+      !failure() && !cancelled() && needs.claim.outputs.claimed == 'true' && needs.build.result == 'success' &&
+      fromJSON(inputs.plan).hooks['product-page'].release_unit == 'gitpr'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/publish-docs.yml
+    with:
+      "ref": ${{ fromJSON(needs.claim.outputs.tags)['gitpr'] }}
+    secrets:
+      WYRD_TOOLS_DOCS_PUBLISHER_APP_ID: ${{ secrets.WYRD_TOOLS_DOCS_PUBLISHER_APP_ID }}
+      WYRD_TOOLS_DOCS_PUBLISHER_PRIVATE_KEY: ${{ secrets.WYRD_TOOLS_DOCS_PUBLISHER_PRIVATE_KEY }}
+
+  end:
+    name: End the release
+    needs: [claim, build, smoke-github-release, smoke-homebrew, publish-github-release, publish-homebrew, hook-docs, hook-product-page]
+    if: >-
+      !failure() && !cancelled() && needs.claim.outputs.claimed == 'true' && needs.build.result == 'success'
     runs-on: ubuntu-latest
     permissions:
-      checks: read # links the Intentional Release check when the step must run again
-      contents: read
-      id-token: write
+      contents: write # deletes the in-flight mark and the release's claim
+      actions: write # starts version.yml for the next release
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           sparse-checkout: .github/actions/intentional-release
-      - id: event
-        name: Choose the event
-        env:
-          RESULTS: ${{ toJSON(needs.*.result) }}
-          STAGE: ${{ needs.stage.result }}
-          COMMIT: ${{ needs.describe.outputs.commit }}
-          RESULT: ${{ needs.stage.outputs.result }}
-        run: |
-          if [[ "$STAGE" == success ]]; then
-            if [[ ! "$COMMIT" =~ ^[a-f0-9]{40}$ ]]; then
-              echo "::error::The build did not identify its commit."
-              exit 1
-            fi
-            echo "type=StepSucceeded" >>"$GITHUB_OUTPUT"
-            jq --compact-output --null-input --arg commit "$COMMIT" --argjson result "$RESULT" '"body=\({result: ($result + {commit: $commit})} | tojson)"' --raw-output >>"$GITHUB_OUTPUT"
-          else
-            # The first of failure, cancelled and skipped among the jobs.
-            result="$(jq --raw-output '[.[] | select(. == "failure")] + [.[] | select(. == "cancelled")] + ["skipped"] | first' <<<"$RESULTS")"
-            echo "type=StepFailed" >>"$GITHUB_OUTPUT"
-            echo "body={\"result\":{\"job_result\":\"$result\"}}" >>"$GITHUB_OUTPUT"
-          fi
-      - uses: ./.github/actions/intentional-release/report
-        with:
-          type: ${{ steps.event.outputs.type }}
-          release: ${{ inputs.release }}
-          step: ${{ inputs.step }}
-          body: ${{ steps.event.outputs.body }}
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE: ${{ inputs.release }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: bash .github/actions/intentional-release/release/end.sh "$RELEASE" "$DEFAULT_BRANCH"

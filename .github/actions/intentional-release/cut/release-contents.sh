@@ -8,19 +8,16 @@ source "$(dirname "${BASH_SOURCE[0]}")/../branch-refs.sh"
 
 default_branch="${1:?default branch is required}"
 pending="$(intentional status --json | jq -r '.intents | join(", ")')"
-marker_problem=""
-if uses_workflow_token .github/intentional/plan.json; then
-  candidate_ref="$(candidate_branch_ref)"
-  marker_name="${candidate_ref#refs/heads/}"
-  if ! marker="$(git rev-parse --quiet --verify "refs/remotes/origin/$marker_name^{commit}")"; then
-    marker_problem="Branch $marker_name is missing."
-  elif git diff --quiet "$marker" HEAD -- .github/workflows/; then
-    marker_problem=""
-  else
-    status=$?
-    if [[ "$status" != 1 ]]; then exit "$status"; fi
-    marker_problem="The merge preview's .github/workflows/ tree differs from $marker_name at $marker."
-  fi
+candidate_ref="$(candidate_branch_ref)"
+marker_name="${candidate_ref#refs/heads/}"
+if ! marker="$(git rev-parse --quiet --verify "refs/remotes/origin/$marker_name^{commit}")"; then
+  marker_problem="Branch $marker_name is missing."
+elif git diff --quiet "$marker" HEAD -- .github/workflows/; then
+  marker_problem=""
+else
+  status=$?
+  if [[ "$status" != 1 ]]; then exit "$status"; fi
+  marker_problem="The merge preview's .github/workflows/ tree differs from $marker_name at $marker."
 fi
 
 if [[ -z "$pending" && -z "$marker_problem" ]]; then

@@ -1,15 +1,12 @@
 name: Publish to wyrd.foo
 
-# Publishes docs/user and the release data to wyrd.foo. Two release hooks of the
-# release chain call it (run-product-page.yml for each release of the code
-# unit, gitpr, and run-docs.yml for each release of the docs unit, gitpr-docs),
-# at that unit's version tag, once the GitHub Release is public. The code unit
-# publishes the product page from the GitHub Release of its tag, so its hook
-# follows the github-release target. A plain push to main does not publish. Run
-# it by hand with a tag or commit as ref, or with dry-run to compute and commit
-# into a clone of wyrd.foo without pushing.
+# Publishes docs/user and release data to wyrd.foo. The standalone Release workflow calls it for gitpr and gitpr-docs, passing the appropriate unit tag as ref. The hooks wait for the GitHub Release when the release carries gitpr. For a manual run, pass a tag or commit as ref and choose dry-run if you want to compute the site changes without pushing.
 on:
   workflow_call:
+    inputs:
+      ref:
+        type: string
+        required: false
     secrets:
       WYRD_TOOLS_DOCS_PUBLISHER_APP_ID:
         required: true

@@ -1,18 +1,20 @@
 # Rendered by Intentional Release's release-chain template. Apply the template again to change it.
+# The release's run calls this to publish the GitHub Release, once every smoke
+# test has passed. It makes the release's draft public with the files the
+# build staged, after checking that the draft holds exactly those files.
 name: Publish GitHub Release
 
 on:
-  workflow_dispatch:
+  workflow_call:
     inputs:
       release:
-        description: The release's version tag. Run the workflow at that tag.
+        description: The release's version tag, at which the release's run runs.
         required: true
         type: string
-      step:
-        description: The step to run, published:github-release.
+      staged:
+        description: The files the build staged, by publish target, with their SHA-256 digests, as build.yml outputs them.
         required: true
         type: string
-        default: 'published:github-release'
 
 permissions: {}
 
@@ -23,30 +25,25 @@ defaults:
 jobs:
   publish:
     name: Publish GitHub Release
-    if: inputs.step == 'published:github-release'
     runs-on: ubuntu-latest
     permissions:
-      checks: read # links the Intentional Release check when the step must run again
       contents: write
-    outputs:
-      stopped: ${{ steps.verify.outputs.answer == 'stop' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 0
-      - id: verify
-        uses: ./.github/actions/intentional-release/verify
-        with:
-          release: ${{ inputs.release }}
-          step: ${{ inputs.step }}
       - id: describe
-        if: steps.verify.outputs.answer == 'run'
         uses: ./.github/actions/intentional-release/describe
         with:
           release: ${{ inputs.release }}
+      - name: Check the draft against the build's files
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.describe.outputs.staging-tag }}
+          STAGED: ${{ inputs.staged }}
+        run: bash .github/actions/intentional-release/staged/check-draft.sh "$TAG"
       - name: Publish the staged draft
-        if: steps.verify.outputs.answer == 'run'
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ steps.describe.outputs.staging-tag }}
@@ -62,26 +59,3 @@ jobs:
           prerelease=false
           if [[ "${version%%+*}" == *-* ]]; then prerelease=true; fi
           gh release edit --repo "$GITHUB_REPOSITORY" --verify-tag --draft=false --prerelease="$prerelease" -- "$TAG"
-
-  report:
-    name: Report
-    needs: publish
-    if: always() && inputs.step == 'published:github-release' && needs.publish.outputs.stopped != 'true'
-    runs-on: ubuntu-latest
-    permissions:
-      checks: read # links the Intentional Release check when the step must run again
-      contents: read
-      id-token: write
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          sparse-checkout: .github/actions/intentional-release
-      - uses: ./.github/actions/intentional-release/report
-        with:
-          type: ${{ needs.publish.result == 'success' && 'StepSucceeded' || 'StepFailed' }}
-          release: ${{ inputs.release }}
-          step: ${{ inputs.step }}
-          body: >-
-            ${{ needs.publish.result == 'success' && '{"result":{}}' ||
-              format('{{"result":{{"job_result":"{0}"}}}}', needs.publish.result) }}

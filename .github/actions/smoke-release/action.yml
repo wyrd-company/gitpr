@@ -31,8 +31,7 @@ runs:
         if [[ "$TARGET" == windows_* ]]; then
           binary=gitpr.exe
         fi
-        # The archive holds the binary, README.md and CHANGELOG.md, flat.
-        for file in "$binary" README.md CHANGELOG.md; do
+        for file in "$binary" README.md CHANGELOG.md LICENSES/bitset-BSD-3-Clause.txt; do
           test -f "$ARCHIVE/$file" || { echo "::error::The archive for $TARGET has no $file."; exit 1; }
         done
         executable="$ARCHIVE/$binary"

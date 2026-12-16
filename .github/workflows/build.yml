@@ -1,0 +1,219 @@
+# Rendered by Intentional Release's release-chain template. Apply the template again to change it.
+#
+# The step built, on the standalone chain. release.yml calls it once in each
+# release's run, at the release's version tag. It verifies the release with
+# `intentional verify`, builds the tagged commit once, stages the files each
+# publish target ships on the release's draft GitHub Release, attests their
+# build provenance when the repository is public, and outputs the commit it
+# built and each staged file with its SHA-256 digest, which the smoke tests and
+# publishers check their files against. To retry a failed build, re-run the
+# failed jobs of the release's run.
+name: Release build
+
+on:
+  workflow_call:
+    inputs:
+      release:
+        description: The release's version tag, at which the release's run runs.
+        required: true
+        type: string
+    outputs:
+      commit:
+        description: The commit the release's version tag names, which this workflow built.
+        value: ${{ jobs.describe.outputs.commit }}
+      staged:
+        description: The files staged on the draft GitHub Release, by publish target, with their SHA-256 digests, as JSON.
+        value: ${{ jobs.stage.outputs.staged }}
+
+permissions: {}
+
+jobs:
+  describe:
+    name: Verify the release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      commit: ${{ steps.describe.outputs.commit }}
+      targets: ${{ steps.describe.outputs.targets }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - id: describe
+        uses: ./.github/actions/intentional-release/describe
+        with:
+          release: ${{ inputs.release }}
+
+  build:
+    # The GitHub Release's files, from this repository's build action.
+    name: Build ${{ matrix.name }}
+    needs: describe
+    if: contains(fromJSON(needs.describe.outputs.targets), 'github-release')
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: "linux_x86_64"
+            runner: "ubuntu-latest"
+          - name: "linux_arm64"
+            runner: "ubuntu-latest"
+          - name: "darwin_arm64"
+            runner: "ubuntu-latest"
+          - name: "darwin_x86_64"
+            runner: "ubuntu-latest"
+          - name: "windows_x86_64"
+            runner: "ubuntu-latest"
+          - name: "windows_arm64"
+            runner: "ubuntu-latest"
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build
+        uses: "./.github/actions/build-release"
+        with:
+          target: ${{ matrix.name }}
+          output-directory: ${{ runner.temp }}/release-files
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-files-${{ matrix.name }}
+          path: ${{ runner.temp }}/release-files/
+          if-no-files-found: error
+          # A re-run of a failed build uploads its files again, and the
+          # prepare job downloads them again when failed jobs are re-run.
+          overwrite: true
+          retention-days: 30
+
+  prepare:
+    name: Prepare the staged files
+    needs: [describe, build]
+    if: >-
+      !cancelled() && needs.describe.result == 'success' &&
+      (needs.build.result == 'success' || needs.build.result == 'skipped')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      staging-tag: ${{ steps.describe.outputs.staging-tag }}
+    env:
+      TARGETS: ${{ needs.describe.outputs.targets }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - id: describe
+        uses: ./.github/actions/intentional-release/describe
+        with:
+          release: ${{ inputs.release }}
+      - name: Prepare the staging folder and release notes
+        env:
+          NOTES: ${{ steps.describe.outputs.notes }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/prepared-release/files"
+          echo "STAGED=$RUNNER_TEMP/prepared-release/files" >>"$GITHUB_ENV"
+          cp -- "$NOTES" "$RUNNER_TEMP/prepared-release/release-notes.md"
+      - name: Download the linux_x86_64 build
+        if: contains(fromJSON(env.TARGETS), 'github-release')
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-files-linux_x86_64
+          path: ${{ runner.temp }}/builds/linux_x86_64
+      - name: Download the linux_arm64 build
+        if: contains(fromJSON(env.TARGETS), 'github-release')
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-files-linux_arm64
+          path: ${{ runner.temp }}/builds/linux_arm64
+      - name: Download the darwin_arm64 build
+        if: contains(fromJSON(env.TARGETS), 'github-release')
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-files-darwin_arm64
+          path: ${{ runner.temp }}/builds/darwin_arm64
+      - name: Download the darwin_x86_64 build
+        if: contains(fromJSON(env.TARGETS), 'github-release')
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-files-darwin_x86_64
+          path: ${{ runner.temp }}/builds/darwin_x86_64
+      - name: Download the windows_x86_64 build
+        if: contains(fromJSON(env.TARGETS), 'github-release')
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-files-windows_x86_64
+          path: ${{ runner.temp }}/builds/windows_x86_64
+      - name: Download the windows_arm64 build
+        if: contains(fromJSON(env.TARGETS), 'github-release')
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-files-windows_arm64
+          path: ${{ runner.temp }}/builds/windows_arm64
+      - name: Collect the GitHub Release's files and write SHA256SUMS
+        if: contains(fromJSON(env.TARGETS), 'github-release')
+        env:
+          BUILDS: "linux_x86_64 linux_arm64 darwin_arm64 darwin_x86_64 windows_x86_64 windows_arm64"
+        run: bash .github/actions/intentional-release/builds/collect.sh
+      - name: Write the Homebrew formula
+        if: contains(fromJSON(env.TARGETS), 'homebrew')
+        uses: "./.github/actions/homebrew-formula"
+        with:
+          release: ${{ steps.describe.outputs.staging-tag }}
+          version: ${{ fromJSON(steps.describe.outputs.versions)['gitpr'] }}
+          files-directory: ${{ env.STAGED }}/github-release
+          output: ${{ env.STAGED }}/homebrew/gitpr.rb
+      - name: Save the prepared files for the staging job
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: prepared-release-files
+          path: ${{ runner.temp }}/prepared-release/
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 30
+
+  stage:
+    name: Stage
+    needs: prepare
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      # For the build provenance of a public repository's staged files. The
+      # OIDC token goes only to GitHub's attestation service.
+      id-token: write
+      attestations: write
+    outputs:
+      staged: ${{ steps.stage.outputs.result }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/actions/intentional-release
+      - name: Download the prepared files
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: prepared-release-files
+          path: ${{ runner.temp }}/prepared-release
+      - name: Ensure the staging folder exists for target-free releases
+        run: mkdir -p "$RUNNER_TEMP/prepared-release/files"
+      - id: stage
+        name: Stage the files on the draft GitHub Release
+        uses: ./.github/actions/intentional-release/stage
+        with:
+          release: ${{ needs.prepare.outputs.staging-tag }}
+          directory: ${{ runner.temp }}/prepared-release/files
+          notes: ${{ runner.temp }}/prepared-release/release-notes.md
+      - name: Attest the staged files' build provenance
+        # Decided at release time, so a repository that turns public attests
+        # its next release. A private repository's attestations need GitHub
+        # Enterprise Cloud. A release with no staged file has nothing to attest.
+        if: >-
+          github.event.repository.private == false &&
+          steps.stage.outputs.result != '{"targets":{}}'
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: ${{ runner.temp }}/prepared-release/files/*/*
