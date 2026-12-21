@@ -40,7 +40,7 @@ permissions:
 
 jobs:
   publish:
-    uses: wyrd-company/wyrd.foo/.github/workflows/publish-docs.yml@v2
+    uses: wyrd-company/wyrd.foo/.github/workflows/publish-docs.yml@5b0c4d53299c778e83426e0946274ba715447f92 # v2
     with:
       ref: ${{ inputs.ref || github.ref_name }}
       feature: ${{ inputs.feature || false }}
