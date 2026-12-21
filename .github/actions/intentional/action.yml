@@ -14,7 +14,7 @@ runs:
   using: composite
   steps:
     # >>> toha:user intentional-cli >>>
-    - uses: wyrd-company/intentional-cli@16f094fc51ab3146c135d903c9b648f37717e71b # 0.6.4
+    - uses: wyrd-company/intentional-cli@aaf694af6843d75f373b17cf9cff025b880c1210 # 0.6.5
     # <<< toha:user intentional-cli <<<
       with:
         command: none
