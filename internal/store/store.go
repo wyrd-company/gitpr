@@ -56,6 +56,22 @@ func New(root string) (*Store, error) {
 	return &Store{repo: repo}, nil
 }
 
+// NewAllowBare opens a store from either a worktree or a bare Git directory.
+func NewAllowBare(root string) (*Store, error) {
+	repo, err := gitutil.OpenAllowBare(root)
+	if err != nil {
+		return nil, err
+	}
+	return &Store{repo: repo}, nil
+}
+
+// RecordRevision captures one committed snapshot along refs/gitpr/pr/<id>/meta.
+type RecordRevision struct {
+	CommitSHA string
+	Timestamp time.Time
+	PR        model.PR2
+}
+
 func (s *Store) LoadConfig() (model.Config, error) {
 	data, err := s.showFileFromRef(configRefPrefix+"/meta", configFileName)
 	if err != nil {
@@ -454,6 +470,58 @@ func (s *Store) LoadPR(id string) (model.PR2, string, error) {
 		return model.PR2{}, "", err
 	}
 	return pr, metaVersion, nil
+}
+
+// LoadPRHistory returns the chronological schema-2 metadata snapshots for a PR
+// from oldest commit to the current tip of refs/gitpr/pr/<id>/meta.
+func (s *Store) LoadPRHistory(id string) ([]RecordRevision, error) {
+	resolvedID, err := s.resolvePRID(id)
+	if err != nil {
+		return nil, err
+	}
+	if _, _, err := s.LoadPR(resolvedID); err != nil {
+		return nil, err
+	}
+
+	out, err := runGit(context.Background(), s.repo.CommonRoot, "log", "--reverse", "--format=%H%x09%cI", s.metaRef(resolvedID))
+	if err != nil {
+		return nil, err
+	}
+
+	lines := splitLines(out)
+	revisions := make([]RecordRevision, 0, len(lines))
+	for _, line := range lines {
+		parts := strings.SplitN(line, "\t", 2)
+		if len(parts) != 2 {
+			continue
+		}
+		commitSHA := strings.TrimSpace(parts[0])
+		commitTime, _ := time.Parse(time.RFC3339, strings.TrimSpace(parts[1]))
+
+		data, err := s.showFileFromRef(commitSHA, prFileName)
+		if err != nil {
+			return nil, err
+		}
+		var discriminator struct {
+			Schema *int `yaml:"schema"`
+		}
+		if err := yaml.Unmarshal(data, &discriminator); err != nil {
+			return nil, err
+		}
+		if discriminator.Schema == nil || *discriminator.Schema != 2 {
+			continue
+		}
+		var pr model.PR2
+		if err := yaml.Unmarshal(data, &pr); err != nil {
+			return nil, err
+		}
+		revisions = append(revisions, RecordRevision{
+			CommitSHA: commitSHA,
+			Timestamp: commitTime.UTC(),
+			PR:        pr,
+		})
+	}
+	return revisions, nil
 }
 
 // legacyRecordGuidance names the documented raw-git retrieval and removal path
