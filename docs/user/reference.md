@@ -8,7 +8,9 @@ order: 4
 
 This reference is generated from the initialized `gitpr` CLI command tree. Every command accepts `-h` or `--help`, prints data to standard output and diagnostics to standard error, and exits `0` on success or `1` on refusal or error.
 
-## Global flags
+## Root flags
+
+These flags apply to the root `gitpr` command (`-v`/`--version` is root-only; `-h`/`--help` is also available on every subcommand).
 
 | Flag | Short | Type | Default | Required | Description |
 | --- | --- | --- | --- | --- | --- |
@@ -29,6 +31,7 @@ This reference is generated from the initialized `gitpr` CLI command tree. Every
 | [`gitpr completion powershell`](#gitpr-completion-powershell) | — | Generate the autocompletion script for powershell |
 | [`gitpr completion zsh`](#gitpr-completion-zsh) | — | Generate the autocompletion script for zsh |
 | [`gitpr create`](#gitpr-create) | — | Create a branch-based PR from a local worktree branch |
+| [`gitpr debug`](#gitpr-debug) | — | Debug helpers for ref-backed PR data |
 | [`gitpr debug export`](#gitpr-debug-export) | — | Export a PR metadata ref tree to a local directory |
 | [`gitpr delete`](#gitpr-delete) | — | Delete a PR record and all retained refs |
 | [`gitpr edit`](#gitpr-edit) | — | Replace title and/or description on an open branch-based PR |
@@ -217,6 +220,14 @@ Constraints:
 - Without `--base`, detection checks the saved repository default, `refs/remotes/origin/HEAD` (retaining full branch paths), then local `main` or `master`, refusing before any write if the detected local branch is missing.
 - Unqualified `--base` names prefer branches over tags; `refs/heads/<name>` selects a branch and `refs/tags/<name>` selects a tag.
 - Refuses a duplicate open PR for the same source and base pair. Saving a branch base updates the repository default; tag bases leave it unchanged.
+
+### `gitpr debug`
+
+Debug helpers for ref-backed PR data
+
+```sh
+gitpr debug [flags]
+```
 
 ### `gitpr debug export`
 

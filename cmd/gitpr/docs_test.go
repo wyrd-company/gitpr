@@ -99,11 +99,9 @@ func TestGeneratedCommandReferenceIsCurrent(t *testing.T) {
 			if child.Hidden {
 				continue
 			}
-			if child.Runnable() || !child.HasAvailableSubCommands() || child.Name() == "completion" {
-				want := "### `" + child.CommandPath() + "`"
-				if !strings.Contains(generated, want) {
-					t.Errorf("generated reference missing public command heading %s", want)
-				}
+			want := "### `" + child.CommandPath() + "`"
+			if !strings.Contains(generated, want) {
+				t.Errorf("generated reference missing public command heading %s", want)
 			}
 			walk(child)
 		}
@@ -146,6 +144,8 @@ func TestUserDocsCommandContractMatchesCLI(t *testing.T) {
 		}{
 			{"list invalid state", []string{"list", "--state", "bogus"}},
 			{"list --all with --state", []string{"list", "--all", "--state", "open"}},
+			{"list --all with --status", []string{"list", "--all", "--status", "merged"}},
+			{"list --all with --reason", []string{"list", "--all", "--reason", "abandoned"}},
 			{"list --state with --status", []string{"list", "--state", "open", "--status", "open"}},
 			{"list --reason without closed", []string{"list", "--state", "open", "--reason", "abandoned"}},
 			{"debug export missing --to", []string{"debug", "export", id}},
@@ -227,6 +227,49 @@ func TestUserDocsGuardsCatchReferenceLinksAndNestedPages(t *testing.T) {
 		}
 	})
 
+	t.Run("multiline reference-style design link is rejected", func(t *testing.T) {
+		usagePath := filepath.Join(tmpDocs, "usage.md")
+		orig := readTextFile(t, usagePath)
+		defer func() { _ = os.WriteFile(usagePath, []byte(orig), 0o644) }()
+
+		mutated := orig + "\nRead the [design][record].\n\n[record]:\n  https://github.com/wyrd-company/gitpr/blob/main/docs/technical-designs/branch-based-pull-requests.yml\n"
+		if err := os.WriteFile(usagePath, []byte(mutated), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		errs := validateDocsLinks(tmpDocs)
+		if !containsSubstring(errs, "design document") {
+			t.Fatalf("expected multiline reference-style design-doc link failure, got: %v", errs)
+		}
+	})
+
+	t.Run("unused reference definition does not satisfy asset usage", func(t *testing.T) {
+		orphanPath := filepath.Join(tmpDocs, "assets", "orphan.txt")
+		if err := os.WriteFile(orphanPath, []byte("orphan\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = os.Remove(orphanPath) }()
+
+		manifestPath := filepath.Join(tmpDocs, "docs.yml")
+		origManifest := readTextFile(t, manifestPath)
+		defer func() { _ = os.WriteFile(manifestPath, []byte(origManifest), 0o644) }()
+		updatedManifest := strings.Replace(origManifest, "  - assets/social-image.png\n", "  - assets/social-image.png\n  - assets/orphan.txt\n", 1)
+		if err := os.WriteFile(manifestPath, []byte(updatedManifest), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		usagePath := filepath.Join(tmpDocs, "usage.md")
+		origUsage := readTextFile(t, usagePath)
+		defer func() { _ = os.WriteFile(usagePath, []byte(origUsage), 0o644) }()
+		if err := os.WriteFile(usagePath, []byte(origUsage+"\n[download]: assets/orphan.txt\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		errs := validateDocsAssets(tmpDocs)
+		if !containsSubstring(errs, "unused asset") {
+			t.Fatalf("expected unused reference definition to fail asset usage, got: %v", errs)
+		}
+	})
+
 	t.Run("nested page missing nav and with broken link is rejected", func(t *testing.T) {
 		nestedDir := filepath.Join(tmpDocs, "guides")
 		if err := os.MkdirAll(nestedDir, 0o755); err != nil {
@@ -269,10 +312,40 @@ func TestUserDocsTutorialAndQuickstartExecuteCleanly(t *testing.T) {
 	t.Run("getting-started tutorial", func(t *testing.T) {
 		src := readTextFile(t, filepath.Join("..", "..", "docs", "user", "getting-started.md"))
 		blocks := extractShellBlocks(src, "sh")
-		if len(blocks) == 0 {
-			t.Fatal("docs/user/getting-started.md contains no sh code blocks")
+		if len(blocks) < 2 {
+			t.Fatal("docs/user/getting-started.md contains too few sh code blocks")
 		}
-		script := "set -euo pipefail\n" + strings.Join(blocks, "\n") + "\n"
+		// Insert state assertions right before the final cleanup block so a broken
+		// verification step or unmerged branch fails this test.
+		cleanupBlock := blocks[len(blocks)-1]
+		verifyProbe := strings.Join([]string{
+			`MAIN_HEAD=$(git -C "$TUTORIAL_DIR/main" rev-parse refs/heads/main)`,
+			`test "$MAIN_HEAD" = "$SRC"`,
+			`MERGED_LIST=$(gitpr list --state merged)`,
+			`printf '%s\n' "$MERGED_LIST" | grep -q "$PR_ID"`,
+			`printf '%s\n' "$MERGED_LIST" | grep -q "merged"`,
+			`HEAD_SUBJECT=$(git -C "$TUTORIAL_DIR/main" log -1 --format=%s)`,
+			`test "$HEAD_SUBJECT" = "Add prep step"`,
+			`SAVED_TUTORIAL_DIR="$TUTORIAL_DIR"`,
+		}, "\n")
+		postCleanupCheck := `test ! -e "$SAVED_TUTORIAL_DIR"`
+
+		// Also capture the documented verification block output itself (block before export)
+		// to verify the tutorial's own commands print the merged record and feature commit.
+		verifyIdx := -1
+		for i, blk := range blocks {
+			if strings.Contains(blk, "gitpr list --state merged") && strings.Contains(blk, "git log --oneline") {
+				verifyIdx = i
+				break
+			}
+		}
+		if verifyIdx < 0 {
+			t.Fatal("docs/user/getting-started.md missing verification block with `gitpr list --state merged` and `git log --oneline`")
+		}
+		instrumented := append([]string(nil), blocks[:len(blocks)-1]...)
+		instrumented[verifyIdx] = "VERIFY_OUT=$(\n" + blocks[verifyIdx] + "\n)\nprintf '%s\\n' \"$VERIFY_OUT\"\nprintf '%s\\n' \"$VERIFY_OUT\" | grep -q \"$PR_ID\"\nprintf '%s\\n' \"$VERIFY_OUT\" | grep -q \"merged\"\nprintf '%s\\n' \"$VERIFY_OUT\" | grep -q \"Add prep step\""
+
+		script := "set -euo pipefail\n" + strings.Join(instrumented, "\n") + "\n" + verifyProbe + "\n" + cleanupBlock + "\n" + postCleanupCheck + "\n"
 		cmd := exec.Command("bash", "-c", script)
 		cmd.Env = env
 		out, err := cmd.CombinedOutput()
@@ -305,7 +378,21 @@ func TestUserDocsTutorialAndQuickstartExecuteCleanly(t *testing.T) {
 		if len(blocks) == 0 {
 			t.Fatal("README.md Quickstart contains no sh code blocks")
 		}
-		script := "set -euo pipefail\n" + strings.Join(blocks, "\n") + "\n"
+		body := strings.Join(blocks, "\n")
+		cleanupLine := `cd / && rm -rf "$QUICKSTART_DIR"`
+		beforeCleanup, afterCleanup, ok := strings.Cut(body, cleanupLine)
+		if !ok {
+			t.Fatalf("README.md Quickstart missing expected cleanup line %q", cleanupLine)
+		}
+		verifyProbe := strings.Join([]string{
+			`MAIN_HEAD=$(git -C "$QUICKSTART_DIR/main" rev-parse refs/heads/main)`,
+			`test "$MAIN_HEAD" = "$SRC"`,
+			`MERGED_LIST=$(gitpr list --state merged)`,
+			`printf '%s\n' "$MERGED_LIST" | grep -q "$PR_ID"`,
+			`printf '%s\n' "$MERGED_LIST" | grep -q "merged"`,
+			`SAVED_QS_DIR="$QUICKSTART_DIR"`,
+		}, "\n")
+		script := "set -euo pipefail\n" + beforeCleanup + "\n" + verifyProbe + "\n" + cleanupLine + afterCleanup + "\ntest ! -e \"$SAVED_QS_DIR\"\n"
 		cmd := exec.Command("bash", "-c", script)
 		cmd.Env = env
 		out, err := cmd.CombinedOutput()
@@ -437,7 +524,8 @@ func validateDocsLinks(docsDir string) []string {
 		if err != nil {
 			continue
 		}
-		for _, target := range extractMarkdownTargets(string(data)) {
+		allTargets, _ := extractMarkdownTargets(string(data))
+		for _, target := range allTargets {
 			if msg := checkUserDocLinkErr(docsDir, relPath, target, pageHeadings, declaredAssets); msg != "" {
 				errs = append(errs, msg)
 			}
@@ -476,7 +564,8 @@ func validateDocsAssets(docsDir string) []string {
 		if err != nil {
 			continue
 		}
-		for _, target := range extractMarkdownTargets(string(data)) {
+		_, renderedTargets := extractMarkdownTargets(string(data))
+		for _, target := range renderedTargets {
 			if strings.HasPrefix(target, "http://") || strings.HasPrefix(target, "https://") || strings.HasPrefix(target, "mailto:") || strings.HasPrefix(target, "#") {
 				continue
 			}
@@ -571,23 +660,32 @@ func parseFrontMatterErr(name, content string) (pageFrontMatter, error) {
 }
 
 var (
-	inlineLinkRE   = regexp.MustCompile(`!?\[[^\]]*\]\((?:<([^>]+)>|([^)\s]+))(?:\s+"[^"]*")?\)`)
-	refDefRE       = regexp.MustCompile(`^[ ]{0,3}\[([^\]]+)\]:[ \t]*(?:<([^>]+)>|(\S+))`)
-	autolinkRE     = regexp.MustCompile(`<(https?://[^>\s]+)>`)
-	refLinkUsageRE = regexp.MustCompile(`!?\[([^\]]+)\]\[([^\]]*)\]`)
+	inlineLinkRE    = regexp.MustCompile(`!?\[[^\]]*\]\((?:<([^>]+)>|([^)\s]+))(?:\s+"[^"]*")?\)`)
+	refDefInlineRE  = regexp.MustCompile(`^[ ]{0,3}\[([^\]]+)\]:[ \t]*(?:<([^>]+)>|(\S+))`)
+	refDefLabelOnly = regexp.MustCompile(`^[ ]{0,3}\[([^\]]+)\]:[ \t]*$`)
+	refDefDestLine  = regexp.MustCompile(`^[ \t]*(?:<([^>]+)>|(\S+))`)
+	autolinkRE      = regexp.MustCompile(`<(https?://[^>\s]+)>`)
+	refLinkUsageRE  = regexp.MustCompile(`!?\[([^\]]+)\]\[([^\]]*)\]`)
+	shortcutRefRE   = regexp.MustCompile(`!?\[([^\]]+)\]`)
 )
 
-// extractMarkdownTargets extracts inline links/images, reference link definitions,
-// resolved reference-style links/images, and autolinks outside fenced code blocks.
-func extractMarkdownTargets(content string) []string {
+// extractMarkdownTargets returns (allTargets, renderedTargets) outside fenced
+// code blocks. allTargets includes every inline link/image, autolink, reference
+// link definition (single-line and multiline), and resolved reference link so
+// forbidden destinations cannot hide in unused definitions. renderedTargets
+// includes only links/images actually rendered on the page (excluding unused
+// reference definitions) for asset-usage ownership checks.
+func extractMarkdownTargets(content string) ([]string, []string) {
 	lines := strings.Split(strings.ReplaceAll(content, "\r\n", "\n"), "\n")
 	defs := make(map[string]string)
-	var targets []string
+	defLines := make(map[int]bool)
+	var allTargets []string
+	var renderedTargets []string
 
-	// First pass: collect reference definitions outside fenced code blocks.
+	// First pass: collect single-line and multiline CommonMark reference definitions.
 	inFence := false
-	for _, line := range lines {
-		trimmed := strings.TrimSpace(line)
+	for i := 0; i < len(lines); i++ {
+		trimmed := strings.TrimSpace(lines[i])
 		if strings.HasPrefix(trimmed, "```") {
 			inFence = !inFence
 			continue
@@ -595,26 +693,45 @@ func extractMarkdownTargets(content string) []string {
 		if inFence {
 			continue
 		}
-		if m := refDefRE.FindStringSubmatch(line); len(m) >= 4 {
+		if m := refDefInlineRE.FindStringSubmatch(lines[i]); len(m) >= 4 {
 			key := strings.ToLower(strings.TrimSpace(m[1]))
 			url := m[2]
 			if url == "" {
 				url = m[3]
 			}
 			defs[key] = url
-			targets = append(targets, url)
+			defLines[i] = true
+			allTargets = append(allTargets, url)
+			continue
+		}
+		if m := refDefLabelOnly.FindStringSubmatch(lines[i]); len(m) >= 2 && i+1 < len(lines) {
+			nextTrimmed := strings.TrimSpace(lines[i+1])
+			if nextTrimmed != "" && !strings.HasPrefix(nextTrimmed, "```") {
+				if dm := refDefDestLine.FindStringSubmatch(lines[i+1]); len(dm) >= 3 {
+					key := strings.ToLower(strings.TrimSpace(m[1]))
+					url := dm[1]
+					if url == "" {
+						url = dm[2]
+					}
+					defs[key] = url
+					defLines[i] = true
+					defLines[i+1] = true
+					allTargets = append(allTargets, url)
+					i++
+				}
+			}
 		}
 	}
 
-	// Second pass: inline links, autolinks, and reference usages.
+	// Second pass: inline links, autolinks, and used reference links (full, collapsed, shortcut).
 	inFence = false
-	for _, line := range lines {
+	for i, line := range lines {
 		trimmed := strings.TrimSpace(line)
 		if strings.HasPrefix(trimmed, "```") {
 			inFence = !inFence
 			continue
 		}
-		if inFence || refDefRE.MatchString(line) {
+		if inFence || defLines[i] {
 			continue
 		}
 		for _, m := range inlineLinkRE.FindAllStringSubmatch(line, -1) {
@@ -622,10 +739,12 @@ func extractMarkdownTargets(content string) []string {
 			if url == "" {
 				url = m[2]
 			}
-			targets = append(targets, url)
+			allTargets = append(allTargets, url)
+			renderedTargets = append(renderedTargets, url)
 		}
 		for _, m := range autolinkRE.FindAllStringSubmatch(line, -1) {
-			targets = append(targets, m[1])
+			allTargets = append(allTargets, m[1])
+			renderedTargets = append(renderedTargets, m[1])
 		}
 		for _, m := range refLinkUsageRE.FindAllStringSubmatch(line, -1) {
 			label := strings.ToLower(strings.TrimSpace(m[2]))
@@ -633,12 +752,23 @@ func extractMarkdownTargets(content string) []string {
 				label = strings.ToLower(strings.TrimSpace(m[1]))
 			}
 			if url, ok := defs[label]; ok {
-				targets = append(targets, url)
+				allTargets = append(allTargets, url)
+				renderedTargets = append(renderedTargets, url)
+			}
+		}
+		// Shortcut reference links: `[label]` not followed by `(` or `[`.
+		stripped := inlineLinkRE.ReplaceAllString(line, "")
+		stripped = refLinkUsageRE.ReplaceAllString(stripped, "")
+		for _, m := range shortcutRefRE.FindAllStringSubmatch(stripped, -1) {
+			label := strings.ToLower(strings.TrimSpace(m[1]))
+			if url, ok := defs[label]; ok {
+				allTargets = append(allTargets, url)
+				renderedTargets = append(renderedTargets, url)
 			}
 		}
 	}
 
-	return targets
+	return allTargets, renderedTargets
 }
 
 func extractShellBlocks(content, lang string) []string {
