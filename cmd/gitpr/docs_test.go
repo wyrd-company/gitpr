@@ -1,13 +1,18 @@
 package main
 
 import (
+	"bytes"
+	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
 	"testing"
 
+	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
 	"gopkg.in/yaml.v3"
 )
 
@@ -49,6 +54,8 @@ type pageFrontMatter struct {
 	Title   string `yaml:"title"`
 }
 
+var rawHTMLPlaceholderRE = regexp.MustCompile(`<[a-zA-Z][a-zA-Z0-9._:-]*>`)
+
 func TestGeneratedCommandReferenceIsCurrent(t *testing.T) {
 	refPath := filepath.Join("..", "..", "docs", "user", "reference.md")
 	generated := renderCommandReference(newRootCmd())
@@ -68,67 +75,320 @@ func TestGeneratedCommandReferenceIsCurrent(t *testing.T) {
 		t.Fatalf("%s is out of date with Cobra command definitions; run `task docs:generate` to regenerate it", refPath)
 	}
 
-	for _, cmd := range collectLeafCommands(newRootCmd()) {
-		want := "### `" + cmd.CommandPath() + "`"
+	// Independently walk the initialized public Cobra tree (including root flags,
+	// `help`, and `completion` + its subcommands) to verify full public coverage.
+	root := newRootCmd()
+	root.InitDefaultHelpCmd()
+	root.InitDefaultHelpFlag()
+	root.InitDefaultVersionFlag()
+	root.InitDefaultCompletionCmd()
+
+	root.Flags().VisitAll(func(f *pflag.Flag) {
+		if f.Hidden {
+			return
+		}
+		want := "`--" + f.Name + "`"
 		if !strings.Contains(generated, want) {
-			t.Errorf("generated reference missing command heading %s", want)
+			t.Errorf("generated reference missing root flag %s", want)
+		}
+	})
+
+	var walk func(cmd *cobra.Command)
+	walk = func(cmd *cobra.Command) {
+		for _, child := range cmd.Commands() {
+			if child.Hidden {
+				continue
+			}
+			if child.Runnable() || !child.HasAvailableSubCommands() || child.Name() == "completion" {
+				want := "### `" + child.CommandPath() + "`"
+				if !strings.Contains(generated, want) {
+					t.Errorf("generated reference missing public command heading %s", want)
+				}
+			}
+			walk(child)
+		}
+	}
+	walk(root)
+
+	// Verify no unescaped <placeholder> tags appear outside fences and inline code.
+	inFence := false
+	for idx, line := range strings.Split(generated, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if strings.HasPrefix(trimmed, "```") {
+			inFence = !inFence
+			continue
+		}
+		if inFence || strings.HasPrefix(trimmed, "<!--") {
+			continue
+		}
+		segments := strings.Split(line, "`")
+		for i := 0; i < len(segments); i += 2 {
+			if match := rawHTMLPlaceholderRE.FindString(segments[i]); match != "" {
+				t.Errorf("reference.md:%d contains raw HTML-like placeholder %q outside inline code: %s", idx+1, match, line)
+			}
+		}
+	}
+}
+
+func TestUserDocsCommandContractMatchesCLI(t *testing.T) {
+	dir := newCLITestRepo(t)
+	withinDir(t, dir, func() {
+		id := strings.Fields(executeCLI(t, "create", "--title", "Contract check"))[2]
+
+		// `list --state all` is accepted (matches documented `open|merged|closed|all`).
+		if out := executeCLI(t, "list", "--state", "all"); !strings.Contains(out, "Contract check") {
+			t.Fatalf("list --state all = %q, want PR listed", out)
+		}
+
+		refusals := []struct {
+			name string
+			args []string
+		}{
+			{"list invalid state", []string{"list", "--state", "bogus"}},
+			{"list --all with --state", []string{"list", "--all", "--state", "open"}},
+			{"list --state with --status", []string{"list", "--state", "open", "--status", "open"}},
+			{"list --reason without closed", []string{"list", "--state", "open", "--reason", "abandoned"}},
+			{"debug export missing --to", []string{"debug", "export", id}},
+			{"approve missing basis", []string{"approve", id}},
+			{"reject missing basis", []string{"reject", id}},
+			{"edit missing flags", []string{"edit", id}},
+			{"close missing --reason", []string{"close", id}},
+			{"delete missing --force", []string{"delete", id}},
+			{"comment --pr-level with --file", []string{"comment", id, "--pr-level", "--file", "sample.txt", "--text", "note"}},
+		}
+
+		for _, tc := range refusals {
+			cmd := newRootCmd()
+			cmd.SetOut(&bytes.Buffer{})
+			cmd.SetErr(&bytes.Buffer{})
+			cmd.SetArgs(tc.args)
+			if err := cmd.Execute(); err == nil {
+				t.Errorf("%s (%v) unexpectedly succeeded; CLI contract drifted from documented refusals", tc.name, tc.args)
+			}
+		}
+	})
+
+	refText := readTextFile(t, filepath.Join("..", "..", "docs", "user", "reference.md"))
+	for _, want := range []string{
+		"| `--to` | — | `string` | — | yes | Destination directory |",
+		"`" + listStateValues + "`",
+		"Requires either `--basis <source-head>:<base-head>` or both `--source-head` and `--base-head`",
+	} {
+		if !strings.Contains(refText, want) {
+			t.Errorf("docs/user/reference.md missing documented constraint %q", want)
 		}
 	}
 }
 
 func TestUserDocsNavigationAndFrontMatter(t *testing.T) {
 	docsDir := filepath.Join("..", "..", "docs", "user")
-	manifest := loadDocsManifest(t, docsDir)
+	if errs := validateDocsNavigation(docsDir); len(errs) > 0 {
+		for _, msg := range errs {
+			t.Error(msg)
+		}
+	}
+}
 
+func TestUserDocsLinksAndDesignDocBan(t *testing.T) {
+	docsDir := filepath.Join("..", "..", "docs", "user")
+	if errs := validateDocsLinks(docsDir); len(errs) > 0 {
+		for _, msg := range errs {
+			t.Error(msg)
+		}
+	}
+}
+
+func TestUserDocsDeclaredAssetsAreUsed(t *testing.T) {
+	docsDir := filepath.Join("..", "..", "docs", "user")
+	if errs := validateDocsAssets(docsDir); len(errs) > 0 {
+		for _, msg := range errs {
+			t.Error(msg)
+		}
+	}
+}
+
+func TestUserDocsGuardsCatchReferenceLinksAndNestedPages(t *testing.T) {
+	srcDir := filepath.Join("..", "..", "docs", "user")
+	tmpDocs := filepath.Join(t.TempDir(), "user")
+	copyDir(t, srcDir, tmpDocs)
+
+	t.Run("reference-style design link is rejected", func(t *testing.T) {
+		usagePath := filepath.Join(tmpDocs, "usage.md")
+		orig := readTextFile(t, usagePath)
+		defer func() { _ = os.WriteFile(usagePath, []byte(orig), 0o644) }()
+
+		mutated := orig + "\nRead the [design][record].\n\n[record]: https://github.com/wyrd-company/gitpr/blob/main/docs/technical-designs/branch-based-pull-requests.yml\n"
+		if err := os.WriteFile(usagePath, []byte(mutated), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		errs := validateDocsLinks(tmpDocs)
+		if !containsSubstring(errs, "design document") {
+			t.Fatalf("expected reference-style design-doc link failure, got: %v", errs)
+		}
+	})
+
+	t.Run("nested page missing nav and with broken link is rejected", func(t *testing.T) {
+		nestedDir := filepath.Join(tmpDocs, "guides")
+		if err := os.MkdirAll(nestedDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		nestedPath := filepath.Join(nestedDir, "extra.md")
+		content := "---\nproduct: gitpr\ntitle: Extra\n---\n\nSee [broken](missing.md).\n"
+		if err := os.WriteFile(nestedPath, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = os.RemoveAll(nestedDir) }()
+
+		navErrs := validateDocsNavigation(tmpDocs)
+		if !containsSubstring(navErrs, "guides/extra.md") {
+			t.Fatalf("expected nested page missing from nav to fail, got: %v", navErrs)
+		}
+		linkErrs := validateDocsLinks(tmpDocs)
+		if !containsSubstring(linkErrs, "broken relative link") {
+			t.Fatalf("expected broken link in nested page to fail, got: %v", linkErrs)
+		}
+	})
+}
+
+func TestUserDocsTutorialAndQuickstartExecuteCleanly(t *testing.T) {
+	binDir := t.TempDir()
+	binary := filepath.Join(binDir, "gitpr")
+	if out, err := exec.Command("go", "build", "-o", binary, ".").CombinedOutput(); err != nil {
+		t.Fatalf("build gitpr: %s: %v", out, err)
+	}
+
+	env := append([]string{}, os.Environ()...)
+	env = append(env,
+		"PATH="+binDir+string(os.PathListSeparator)+os.Getenv("PATH"),
+		"GIT_AUTHOR_NAME=Tutorial User",
+		"GIT_AUTHOR_EMAIL=tutorial@example.invalid",
+		"GIT_COMMITTER_NAME=Tutorial User",
+		"GIT_COMMITTER_EMAIL=tutorial@example.invalid",
+	)
+
+	t.Run("getting-started tutorial", func(t *testing.T) {
+		src := readTextFile(t, filepath.Join("..", "..", "docs", "user", "getting-started.md"))
+		blocks := extractShellBlocks(src, "sh")
+		if len(blocks) == 0 {
+			t.Fatal("docs/user/getting-started.md contains no sh code blocks")
+		}
+		script := "set -euo pipefail\n" + strings.Join(blocks, "\n") + "\n"
+		cmd := exec.Command("bash", "-c", script)
+		cmd.Env = env
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("getting-started tutorial failed:\n%s\nerr: %v", out, err)
+		}
+		for _, want := range []string{
+			"Created PR ",
+			"Approved PR ",
+			"Merged PR ",
+			"# Add prep step",
+			"`accepted`",
+			"`resolved`",
+			"## Record History",
+		} {
+			if !strings.Contains(string(out), want) {
+				t.Errorf("tutorial output missing %q:\n%s", want, out)
+			}
+		}
+	})
+
+	t.Run("README quickstart", func(t *testing.T) {
+		src := readTextFile(t, filepath.Join("..", "..", "README.md"))
+		_, after, ok := strings.Cut(src, "## Quickstart")
+		if !ok {
+			t.Fatal("README.md missing ## Quickstart section")
+		}
+		section, _, _ := strings.Cut(after, "\n## ")
+		blocks := extractShellBlocks(section, "sh")
+		if len(blocks) == 0 {
+			t.Fatal("README.md Quickstart contains no sh code blocks")
+		}
+		script := "set -euo pipefail\n" + strings.Join(blocks, "\n") + "\n"
+		cmd := exec.Command("bash", "-c", script)
+		cmd.Env = env
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("README quickstart failed:\n%s\nerr: %v", out, err)
+		}
+		for _, want := range []string{
+			"Created PR ",
+			"Approved PR ",
+			"Merged PR ",
+			"# Update greeting",
+			"`accepted`",
+		} {
+			if !strings.Contains(string(out), want) {
+				t.Errorf("quickstart output missing %q:\n%s", want, out)
+			}
+		}
+	})
+}
+
+func validateDocsNavigation(docsDir string) []string {
+	var errs []string
+	manifest, err := loadDocsManifestErr(docsDir)
+	if err != nil {
+		return []string{err.Error()}
+	}
 	product, ok := manifest.Products["gitpr"]
 	if !ok {
-		t.Fatal("docs/user/docs.yml missing products.gitpr")
+		return []string{"docs/user/docs.yml missing products.gitpr"}
 	}
 	if len(product.Nav) == 0 {
-		t.Fatal("docs/user/docs.yml missing products.gitpr.nav")
+		return []string{"docs/user/docs.yml missing products.gitpr.nav"}
 	}
 
-	entries, err := os.ReadDir(docsDir)
+	pages, err := walkUserMarkdownPages(docsDir)
 	if err != nil {
-		t.Fatalf("read %s: %v", docsDir, err)
+		return []string{err.Error()}
 	}
-	pagesOnDisk := make(map[string]bool)
-	for _, entry := range entries {
-		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".md") || entry.Name() == "CHANGELOG.md" {
+	slugToPath := make(map[string]string, len(pages))
+	for _, relPath := range pages {
+		slug := strings.TrimSuffix(filepath.Base(relPath), ".md")
+		if existing, dup := slugToPath[slug]; dup {
+			errs = append(errs, "duplicate page slug "+slug+" from "+existing+" and "+relPath)
+		}
+		slugToPath[slug] = relPath
+
+		data, err := os.ReadFile(filepath.Join(docsDir, filepath.FromSlash(relPath)))
+		if err != nil {
+			errs = append(errs, "read "+relPath+": "+err.Error())
 			continue
 		}
-		slug := strings.TrimSuffix(entry.Name(), ".md")
-		pagesOnDisk[slug] = true
-
-		content := readTextFile(t, filepath.Join(docsDir, entry.Name()))
-		fm := parseFrontMatter(t, entry.Name(), content)
+		fm, err := parseFrontMatterErr(relPath, string(data))
+		if err != nil {
+			errs = append(errs, err.Error())
+			continue
+		}
 		if fm.Product != "gitpr" {
-			t.Errorf("%s front matter product = %q, want %q", entry.Name(), fm.Product, "gitpr")
+			errs = append(errs, relPath+" front matter product = "+fm.Product+", want gitpr")
 		}
 		if strings.TrimSpace(fm.Title) == "" {
-			t.Errorf("%s front matter title is empty", entry.Name())
+			errs = append(errs, relPath+" front matter title is empty")
 		}
 	}
 
 	seenInNav := make(map[string]int)
 	for _, section := range product.Nav {
 		if strings.TrimSpace(section.Section) == "" {
-			t.Error("docs/user/docs.yml has a nav section with empty name")
+			errs = append(errs, "docs/user/docs.yml has a nav section with empty name")
 		}
 		if len(section.Groups) == 0 {
-			t.Errorf("nav section %q has no groups", section.Section)
+			errs = append(errs, "nav section "+section.Section+" has no groups")
 		}
 		for _, group := range section.Groups {
 			if strings.TrimSpace(group.Group) == "" {
-				t.Errorf("nav section %q has a group with empty name", section.Section)
+				errs = append(errs, "nav section "+section.Section+" has a group with empty name")
 			}
 			if len(group.Pages) == 0 {
-				t.Errorf("nav group %q/%q has no pages", section.Section, group.Group)
+				errs = append(errs, "nav group "+section.Section+"/"+group.Group+" has no pages")
 			}
 			for _, slug := range group.Pages {
 				seenInNav[slug]++
-				if !pagesOnDisk[slug] {
-					t.Errorf("nav lists unknown page slug %q (no %s.md in docs/user)", slug, slug)
+				if _, exists := slugToPath[slug]; !exists {
+					errs = append(errs, "nav lists unknown page slug "+slug)
 				}
 			}
 		}
@@ -136,43 +396,62 @@ func TestUserDocsNavigationAndFrontMatter(t *testing.T) {
 
 	for slug, count := range seenInNav {
 		if count > 1 {
-			t.Errorf("nav lists page slug %q %d times; every page must appear once", slug, count)
+			errs = append(errs, "nav lists page slug "+slug+" multiple times; every page must appear once")
 		}
 	}
-	for slug := range pagesOnDisk {
+	for slug, relPath := range slugToPath {
 		if seenInNav[slug] == 0 {
-			t.Errorf("docs/user/%s.md is not listed in products.gitpr.nav", slug)
+			errs = append(errs, "docs/user/"+relPath+" is not listed in products.gitpr.nav")
 		}
 	}
+	return errs
 }
 
-func TestUserDocsLinksAndDesignDocBan(t *testing.T) {
-	docsDir := filepath.Join("..", "..", "docs", "user")
-	manifest := loadDocsManifest(t, docsDir)
-
+func validateDocsLinks(docsDir string) []string {
+	var errs []string
+	manifest, err := loadDocsManifestErr(docsDir)
+	if err != nil {
+		return []string{err.Error()}
+	}
 	declaredAssets := make(map[string]bool, len(manifest.Assets))
 	for _, asset := range manifest.Assets {
 		declaredAssets[filepath.ToSlash(filepath.Clean(asset))] = true
 	}
 
-	pageHeadings := make(map[string]map[string]bool)
-	pageFiles := listUserMarkdownPages(t, docsDir)
-	for _, file := range pageFiles {
-		pageHeadings[file] = collectHeadingAnchors(readTextFile(t, filepath.Join(docsDir, file)))
+	pages, err := walkUserMarkdownPages(docsDir)
+	if err != nil {
+		return []string{err.Error()}
+	}
+	pageHeadings := make(map[string]map[string]bool, len(pages))
+	for _, relPath := range pages {
+		data, err := os.ReadFile(filepath.Join(docsDir, filepath.FromSlash(relPath)))
+		if err != nil {
+			errs = append(errs, "read "+relPath+": "+err.Error())
+			continue
+		}
+		pageHeadings[relPath] = collectHeadingAnchors(string(data))
 	}
 
-	for _, file := range pageFiles {
-		content := readTextFile(t, filepath.Join(docsDir, file))
-		links := extractMarkdownLinks(content)
-		for _, target := range links {
-			checkUserDocLink(t, docsDir, file, target, pageHeadings, declaredAssets)
+	for _, relPath := range pages {
+		data, err := os.ReadFile(filepath.Join(docsDir, filepath.FromSlash(relPath)))
+		if err != nil {
+			continue
+		}
+		for _, target := range extractMarkdownTargets(string(data)) {
+			if msg := checkUserDocLinkErr(docsDir, relPath, target, pageHeadings, declaredAssets); msg != "" {
+				errs = append(errs, msg)
+			}
 		}
 	}
+	return errs
 }
 
-func TestUserDocsDeclaredAssetsAreUsed(t *testing.T) {
-	docsDir := filepath.Join("..", "..", "docs", "user")
-	manifest := loadDocsManifest(t, docsDir)
+func validateDocsAssets(docsDir string) []string {
+	var errs []string
+	manifest, err := loadDocsManifestErr(docsDir)
+	if err != nil {
+		return []string{err.Error()}
+	}
 	product := manifest.Products["gitpr"]
 
 	usedByProductFields := make(map[string]bool)
@@ -187,10 +466,17 @@ func TestUserDocsDeclaredAssetsAreUsed(t *testing.T) {
 		}
 	}
 
+	pages, err := walkUserMarkdownPages(docsDir)
+	if err != nil {
+		return []string{err.Error()}
+	}
 	usedByPages := make(map[string]bool)
-	for _, file := range listUserMarkdownPages(t, docsDir) {
-		content := readTextFile(t, filepath.Join(docsDir, file))
-		for _, target := range extractMarkdownLinks(content) {
+	for _, relPath := range pages {
+		data, err := os.ReadFile(filepath.Join(docsDir, filepath.FromSlash(relPath)))
+		if err != nil {
+			continue
+		}
+		for _, target := range extractMarkdownTargets(string(data)) {
 			if strings.HasPrefix(target, "http://") || strings.HasPrefix(target, "https://") || strings.HasPrefix(target, "mailto:") || strings.HasPrefix(target, "#") {
 				continue
 			}
@@ -198,7 +484,7 @@ func TestUserDocsDeclaredAssetsAreUsed(t *testing.T) {
 			if pathPart == "" || strings.HasSuffix(pathPart, ".md") {
 				continue
 			}
-			rel := filepath.ToSlash(filepath.Clean(filepath.Join(filepath.Dir(file), pathPart)))
+			rel := filepath.ToSlash(filepath.Clean(filepath.Join(filepath.Dir(relPath), pathPart)))
 			usedByPages[rel] = true
 		}
 	}
@@ -207,43 +493,56 @@ func TestUserDocsDeclaredAssetsAreUsed(t *testing.T) {
 		asset := filepath.ToSlash(filepath.Clean(rawAsset))
 		diskPath := filepath.Join(docsDir, filepath.FromSlash(asset))
 		if _, err := os.Stat(diskPath); err != nil {
-			t.Errorf("docs/user/docs.yml declares missing asset %q: %v", rawAsset, err)
+			errs = append(errs, "docs/user/docs.yml declares missing asset "+rawAsset+": "+err.Error())
 			continue
 		}
 		if !usedByPages[asset] && !usedByProductFields[asset] {
-			t.Errorf("docs/user/docs.yml declares unused asset %q: link it from a docs/user page or reference it in products.gitpr", rawAsset)
+			errs = append(errs, "docs/user/docs.yml declares unused asset \""+rawAsset+"\": link it from a docs/user page or reference it in products.gitpr")
 		}
 	}
+	return errs
 }
 
-func loadDocsManifest(t *testing.T, docsDir string) docsManifest {
-	t.Helper()
+func loadDocsManifestErr(docsDir string) (docsManifest, error) {
 	data, err := os.ReadFile(filepath.Join(docsDir, "docs.yml"))
 	if err != nil {
-		t.Fatalf("read docs/user/docs.yml: %v", err)
+		return docsManifest{}, err
 	}
 	var m docsManifest
 	if err := yaml.Unmarshal(data, &m); err != nil {
-		t.Fatalf("parse docs/user/docs.yml: %v", err)
+		return docsManifest{}, err
 	}
-	return m
+	return m, nil
 }
 
-func listUserMarkdownPages(t *testing.T, docsDir string) []string {
-	t.Helper()
-	entries, err := os.ReadDir(docsDir)
-	if err != nil {
-		t.Fatalf("read %s: %v", docsDir, err)
-	}
+func walkUserMarkdownPages(docsDir string) ([]string, error) {
 	var files []string
-	for _, entry := range entries {
-		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".md") || entry.Name() == "CHANGELOG.md" {
-			continue
+	err := filepath.WalkDir(docsDir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
 		}
-		files = append(files, entry.Name())
+		if d.IsDir() {
+			return nil
+		}
+		if !strings.HasSuffix(d.Name(), ".md") {
+			return nil
+		}
+		rel, err := filepath.Rel(docsDir, path)
+		if err != nil {
+			return err
+		}
+		rel = filepath.ToSlash(rel)
+		if rel == "CHANGELOG.md" {
+			return nil
+		}
+		files = append(files, rel)
+		return nil
+	})
+	if err != nil {
+		return nil, err
 	}
 	sort.Strings(files)
-	return files
+	return files, nil
 }
 
 func readTextFile(t *testing.T, path string) string {
@@ -255,29 +554,39 @@ func readTextFile(t *testing.T, path string) string {
 	return string(data)
 }
 
-func parseFrontMatter(t *testing.T, name, content string) pageFrontMatter {
-	t.Helper()
+func parseFrontMatterErr(name, content string) (pageFrontMatter, error) {
 	if !strings.HasPrefix(content, "---\n") {
-		t.Fatalf("%s missing YAML front matter", name)
+		return pageFrontMatter{}, os.ErrInvalid
 	}
 	rest := strings.TrimPrefix(content, "---\n")
 	end := strings.Index(rest, "\n---\n")
 	if end < 0 {
-		t.Fatalf("%s has unterminated YAML front matter", name)
+		return pageFrontMatter{}, os.ErrInvalid
 	}
 	var fm pageFrontMatter
 	if err := yaml.Unmarshal([]byte(rest[:end]), &fm); err != nil {
-		t.Fatalf("%s invalid front matter: %v", name, err)
+		return pageFrontMatter{}, err
 	}
-	return fm
+	return fm, nil
 }
 
-var markdownLinkRE = regexp.MustCompile(`!?\[[^\]]*\]\(([^)\s]+)(?:\s+"[^"]*")?\)`)
+var (
+	inlineLinkRE   = regexp.MustCompile(`!?\[[^\]]*\]\((?:<([^>]+)>|([^)\s]+))(?:\s+"[^"]*")?\)`)
+	refDefRE       = regexp.MustCompile(`^[ ]{0,3}\[([^\]]+)\]:[ \t]*(?:<([^>]+)>|(\S+))`)
+	autolinkRE     = regexp.MustCompile(`<(https?://[^>\s]+)>`)
+	refLinkUsageRE = regexp.MustCompile(`!?\[([^\]]+)\]\[([^\]]*)\]`)
+)
 
-func extractMarkdownLinks(content string) []string {
-	var links []string
+// extractMarkdownTargets extracts inline links/images, reference link definitions,
+// resolved reference-style links/images, and autolinks outside fenced code blocks.
+func extractMarkdownTargets(content string) []string {
+	lines := strings.Split(strings.ReplaceAll(content, "\r\n", "\n"), "\n")
+	defs := make(map[string]string)
+	var targets []string
+
+	// First pass: collect reference definitions outside fenced code blocks.
 	inFence := false
-	for _, line := range strings.Split(strings.ReplaceAll(content, "\r\n", "\n"), "\n") {
+	for _, line := range lines {
 		trimmed := strings.TrimSpace(line)
 		if strings.HasPrefix(trimmed, "```") {
 			inFence = !inFence
@@ -286,13 +595,73 @@ func extractMarkdownLinks(content string) []string {
 		if inFence {
 			continue
 		}
-		for _, match := range markdownLinkRE.FindAllStringSubmatch(line, -1) {
-			if len(match) >= 2 {
-				links = append(links, match[1])
+		if m := refDefRE.FindStringSubmatch(line); len(m) >= 4 {
+			key := strings.ToLower(strings.TrimSpace(m[1]))
+			url := m[2]
+			if url == "" {
+				url = m[3]
+			}
+			defs[key] = url
+			targets = append(targets, url)
+		}
+	}
+
+	// Second pass: inline links, autolinks, and reference usages.
+	inFence = false
+	for _, line := range lines {
+		trimmed := strings.TrimSpace(line)
+		if strings.HasPrefix(trimmed, "```") {
+			inFence = !inFence
+			continue
+		}
+		if inFence || refDefRE.MatchString(line) {
+			continue
+		}
+		for _, m := range inlineLinkRE.FindAllStringSubmatch(line, -1) {
+			url := m[1]
+			if url == "" {
+				url = m[2]
+			}
+			targets = append(targets, url)
+		}
+		for _, m := range autolinkRE.FindAllStringSubmatch(line, -1) {
+			targets = append(targets, m[1])
+		}
+		for _, m := range refLinkUsageRE.FindAllStringSubmatch(line, -1) {
+			label := strings.ToLower(strings.TrimSpace(m[2]))
+			if label == "" {
+				label = strings.ToLower(strings.TrimSpace(m[1]))
+			}
+			if url, ok := defs[label]; ok {
+				targets = append(targets, url)
 			}
 		}
 	}
-	return links
+
+	return targets
+}
+
+func extractShellBlocks(content, lang string) []string {
+	var blocks []string
+	var current []string
+	inBlock := false
+	for _, line := range strings.Split(strings.ReplaceAll(content, "\r\n", "\n"), "\n") {
+		trimmed := strings.TrimSpace(line)
+		if !inBlock {
+			if trimmed == "```"+lang {
+				inBlock = true
+				current = nil
+			}
+			continue
+		}
+		if trimmed == "```" {
+			blocks = append(blocks, strings.Join(current, "\n"))
+			inBlock = false
+			continue
+		}
+		current = append(current, line)
+	}
+	return blocks
 }
 
 func collectHeadingAnchors(content string) map[string]bool {
@@ -339,16 +708,14 @@ var forbiddenDesignLinkSubstrings = []string{
 	"../../DESIGN.md",
 }
 
-func checkUserDocLink(t *testing.T, docsDir, sourceFile, target string, pageHeadings map[string]map[string]bool, declaredAssets map[string]bool) {
-	t.Helper()
+func checkUserDocLinkErr(docsDir, sourceFile, target string, pageHeadings map[string]map[string]bool, declaredAssets map[string]bool) string {
 	for _, forbidden := range forbiddenDesignLinkSubstrings {
 		if strings.Contains(target, forbidden) {
-			t.Errorf("%s links to a builder/design document (%q); published user docs must not link to design documents", sourceFile, target)
-			return
+			return sourceFile + " links to a builder/design document (\"" + target + "\"); published user docs must not link to design documents"
 		}
 	}
 	if strings.HasPrefix(target, "http://") || strings.HasPrefix(target, "https://") || strings.HasPrefix(target, "mailto:") {
-		return
+		return ""
 	}
 
 	pathPart, fragment, hasFragment := strings.Cut(target, "#")
@@ -356,16 +723,14 @@ func checkUserDocLink(t *testing.T, docsDir, sourceFile, target string, pageHead
 	if pathPart != "" {
 		rel := filepath.ToSlash(filepath.Clean(filepath.Join(filepath.Dir(sourceFile), pathPart)))
 		if strings.HasPrefix(rel, "../") || rel == ".." {
-			t.Errorf("%s links outside docs/user/ via %q", sourceFile, target)
-			return
+			return sourceFile + " links outside docs/user/ via \"" + target + "\""
 		}
 		diskPath := filepath.Join(docsDir, filepath.FromSlash(rel))
 		if _, err := os.Stat(diskPath); err != nil {
-			t.Errorf("%s has broken relative link %q: %v", sourceFile, target, err)
-			return
+			return sourceFile + " has broken relative link \"" + target + "\": " + err.Error()
 		}
 		if !strings.HasSuffix(rel, ".md") && !declaredAssets[rel] {
-			t.Errorf("%s links asset %q which is not declared in docs/user/docs.yml assets", sourceFile, rel)
+			return sourceFile + " links asset \"" + rel + "\" which is not declared in docs/user/docs.yml assets"
 		}
 		targetFile = rel
 	}
@@ -373,7 +738,42 @@ func checkUserDocLink(t *testing.T, docsDir, sourceFile, target string, pageHead
 	if hasFragment && fragment != "" && strings.HasSuffix(targetFile, ".md") {
 		anchors, ok := pageHeadings[targetFile]
 		if !ok || !anchors[fragment] {
-			t.Errorf("%s has unresolved fragment #%s in target %s", sourceFile, fragment, targetFile)
+			return sourceFile + " has unresolved fragment #" + fragment + " in target " + targetFile
 		}
 	}
+	return ""
+}
+
+func copyDir(t *testing.T, src, dst string) {
+	t.Helper()
+	err := filepath.WalkDir(src, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(src, path)
+		if err != nil {
+			return err
+		}
+		target := filepath.Join(dst, rel)
+		if d.IsDir() {
+			return os.MkdirAll(target, 0o755)
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		return os.WriteFile(target, data, 0o644)
+	})
+	if err != nil {
+		t.Fatalf("copyDir %s -> %s: %v", src, dst, err)
+	}
+}
+
+func containsSubstring(items []string, sub string) bool {
+	for _, item := range items {
+		if strings.Contains(item, sub) {
+			return true
+		}
+	}
+	return false
 }

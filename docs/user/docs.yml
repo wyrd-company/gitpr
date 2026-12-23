@@ -19,7 +19,7 @@ products:
     order: 1
     highlights:
       - Review a worktree branch as a pull request with no server, no remote and no forge.
-      - Review records live under refs/gitpr/, so every worktree and clone of a repository shares them.
+      - Review records live under refs/gitpr/, so every linked worktree of a repository shares them automatically (clones can fetch refs/gitpr/ explicitly).
       - Each approve or reject appends an immutable review event for one exact source and base head pair.
       - Merge needs an accepted latest event, both heads unchanged and a strict fast-forward.
       - Comment threads anchor to file ranges, follow unchanged content and stay readable after the PR closes.

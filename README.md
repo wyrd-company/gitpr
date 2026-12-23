@@ -18,7 +18,7 @@ Read the full documentation at [wyrd.foo/docs/gitpr](https://wyrd.foo/docs/gitpr
 
 ## Features
 
-- Store pull request metadata, review-event commit pins, thread-anchor pins and state indexes under `refs/gitpr/`, shared across every linked worktree and clone.
+- Store pull request metadata, review-event commit pins, thread-anchor pins and state indexes under `refs/gitpr/`, shared automatically across every linked worktree of a repository (separate clones can fetch `refs/gitpr/pr/<id>/*` explicitly; see [Export a review record as Markdown](docs/user/export-review-record.md)).
 - Review a source branch against a local branch or an immutable lightweight or annotated Git tag.
 - Append immutable `accepted` or `rejected` review events bound to one exact 40-character source-head and base-head commit pair, with live diff and interdiff summaries.
 - Merge only when the latest event is accepted, live source and base heads match the reviewed basis, and history is a strict fast-forward.
@@ -49,25 +49,34 @@ task build
 ./bin/gitpr --version
 ```
 
+## Prerequisites
+
+- [Git](https://git-scm.com/) installed and available on your `PATH`.
+
 ## Quickstart
 
-Create a disposable repository with a feature worktree, review it, approve its exact basis, merge it and export the record as Markdown:
+Create a disposable repository with a feature worktree, review it, approve the exact commits reported by `gitpr review`, merge it and export the record as Markdown:
 
 ```sh
-mkdir -p /tmp/gitpr-quickstart/main && cd /tmp/gitpr-quickstart/main
+QUICKSTART_DIR=$(mktemp -d)
+mkdir -p "$QUICKSTART_DIR/main" && cd "$QUICKSTART_DIR/main"
 git init -b main
 printf "hello\n" > app.txt && git add app.txt && git commit -m "Initial commit"
-git worktree add -b feature/greeting ../feature
-cd ../feature
+git worktree add -b feature/greeting "$QUICKSTART_DIR/feature"
+cd "$QUICKSTART_DIR/feature"
 printf "hello, world\n" > app.txt && git add app.txt && git commit -m "Update greeting"
 
 gitpr create --title "Update greeting" --description "Make the greeting more specific."
 PR_ID=$(gitpr list | awk 'NR==2 {print $1}')
-gitpr review "$PR_ID"
+REVIEW=$(gitpr review "$PR_ID")
+printf '%s\n' "$REVIEW"
 gitpr comment "$PR_ID" --file app.txt --line-start 1 --text "Looks clear."
-gitpr approve "$PR_ID" --basis "$(git rev-parse refs/heads/feature/greeting):$(git rev-parse refs/heads/main)"
+SRC=$(printf '%s\n' "$REVIEW" | awk -F': ' '/source_head_sha:/ {print $2; exit}')
+BASE=$(printf '%s\n' "$REVIEW" | awk -F': ' '/base_head_sha:/ {print $2; exit}')
+gitpr approve "$PR_ID" --basis "$SRC:$BASE"
 gitpr merge "$PR_ID"
 gitpr export "$PR_ID"
+cd / && rm -rf "$QUICKSTART_DIR"
 ```
 
 Use `--description-file` and `--text-file` (or `-` for standard input) whenever a description or comment contains backticks, `$()`, quotes or multiple lines. Start the terminal UI with `gitpr tui`.

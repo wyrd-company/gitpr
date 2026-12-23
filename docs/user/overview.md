@@ -4,7 +4,7 @@ title: Overview
 order: 7
 ---
 
-`gitpr` reviews worktree branches inside a local Git repository. Pull request metadata, review-event commit pins, thread-anchor pins and state indexes live under `refs/gitpr/`, so every linked worktree and clone shares the same records without a server or working-tree state directory.
+`gitpr` reviews worktree branches inside a local Git repository. Pull request metadata, review-event commit pins, thread-anchor pins and state indexes live under `refs/gitpr/`, so every linked worktree of a repository shares the same records without a server or working-tree state directory. Ordinary clones do not fetch `refs/gitpr/` by default; see [Export a review record as Markdown](export-review-record.md#export-a-record-fetched-from-a-remote) for fetching review refs into another clone.
 
 ![Terminal recording showing gitpr creating a pull request, inspecting it in the TUI, reviewing, commenting, approving and merging into main.](assets/demo.gif)
 
