@@ -55,6 +55,7 @@ func newRootCmd() *cobra.Command {
 	rootCmd.AddCommand(newRejectCmd())
 	rootCmd.AddCommand(newMergeCmd())
 	rootCmd.AddCommand(newCloseCmd())
+	rootCmd.AddCommand(newExportCmd())
 	rootCmd.AddCommand(newDeleteCmd())
 	rootCmd.AddCommand(newDebugCmd())
 	rootCmd.AddCommand(newTUICmd())
@@ -704,6 +705,29 @@ func newCloseCmd() *cobra.Command {
 	cmd.Flags().StringVar(&note, "note", "", "Optional closure note")
 	_ = cmd.MarkFlagRequired("reason")
 	return cmd
+}
+
+func newExportCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:         "export <pr-id>",
+		Annotations: map[string]string{prIDCommandAnnotation: "true"},
+		Short:       "Export a PR review record and its history as Markdown",
+		Long:        "Write a self-contained Markdown export of a PR review record—title, description, source and base identity, review events, comment threads, closure evidence, and metadata history—to standard output without local machine paths. Works on records fetched from a remote without a local source worktree.",
+		Example:     "  gitpr export 01J...\n  gitpr export 01J... > review.md",
+		Args:        cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			svc, err := app.NewReadOnlyService(".")
+			if err != nil {
+				return err
+			}
+			out, err := svc.ExportMarkdown(args[0])
+			if err != nil {
+				return err
+			}
+			cmd.Print(out)
+			return nil
+		},
+	}
 }
 
 func newDeleteCmd() *cobra.Command {
