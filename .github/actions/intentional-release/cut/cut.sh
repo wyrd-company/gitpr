@@ -104,6 +104,9 @@ release_plan() {
     include "release-targets";
     release_targets($units) as $kept
     | ($units | map(.id)) as $carried
+    | if .deploy and (.deploy.release_unit as $unit | $carried | index($unit) == null) then
+        del(.deploy) | .environments = [] | .workflows |= with_entries(select(.key | startswith("deployed:") | not))
+      else . end
     | ([.targets | keys[] | select(. as $name | $kept | has($name) | not)]) as $dropped
     | ((.hooks // {}) | with_entries(select(.value.release_unit as $unit | $carried | index($unit)))) as $hooks
     | ([(.hooks // {}) | keys[] | select(. as $name | $hooks | has($name) | not)]) as $dropped_hooks
@@ -156,6 +159,9 @@ tag_and_push() {
   if ((length > max_inputs)); then
     release_notice error "The inputs of release.yml's dispatch for $release would be $length characters, and GitHub accepts at most $max_inputs. This cut tags nothing and leaves the release's intents pending; shorten the plan data in $plan_data, such as its release hooks, and the next cut applies them again."
     return 1
+  fi
+  if [[ -n "${APPROVAL_ENVIRONMENT:-}" ]]; then
+    bash "$here/../release/check-environment.sh" "$APPROVAL_ENVIRONMENT"
   fi
   intentional --directory "$directory" tag --plan "$plan"
   while IFS= read -r tag; do
@@ -446,7 +452,7 @@ if ((pending > 0)); then
   case "$route" in
     direct)
       # The release hooks of the version commit are checked before it lands.
-      bash "$here/hooks.sh" . direct
+      bash "$here/hooks.sh" . direct "${HOOKS_CALLER:-release.yml}"
       # The version commit, its tags and the in-flight mark land together, or
       # not at all.
       tag_and_push "$plan_file" . direct "HEAD:refs/heads/$default_branch"
@@ -463,7 +469,7 @@ if ((pending > 0)); then
       # but does not block the merge.
       hooks_refused=false
       : >"$work/hooks-refused.md"
-      if ! HOOKS_REFUSALS="$work/hooks-refused.md" bash "$here/hooks.sh" . candidate; then
+      if ! HOOKS_REFUSALS="$work/hooks-refused.md" bash "$here/hooks.sh" . candidate "${HOOKS_CALLER:-release.yml}"; then
         hooks_refused=true
         if [[ ! -s "$work/hooks-refused.md" ]]; then
           echo "- The release hook check failed without naming a problem. version.yml's log for this run says where it stopped." >>"$work/hooks-refused.md"
@@ -543,7 +549,7 @@ echo "Tagging $(summary "$plan_file") at $commit, which landed it, planned from 
 rm -rf "$work/landed"
 git worktree add --quiet --detach "$work/landed" "$commit"
 # The release hooks of the landed commit are checked before it is tagged.
-if ! bash "$here/hooks.sh" "$work/landed" landed; then
+if ! bash "$here/hooks.sh" "$work/landed" landed "${HOOKS_CALLER:-release.yml}"; then
   git worktree remove --force "$work/landed"
   exit 1
 fi

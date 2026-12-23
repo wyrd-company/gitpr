@@ -43,6 +43,7 @@ fi
 repository="${GITHUB_REPOSITORY:?the repository is required}"
 mark="$(in_flight_mark_ref)"
 claim="$(claim_ref "$commit")"
+promote="$(promote_ref "$commit")"
 
 at="$(remote_oid git_remote "$mark")"
 outcome="The release $release ended."
@@ -66,22 +67,29 @@ else
   exit 1
 fi
 
-at="$(remote_oid git_remote "$claim")"
-if [[ -n "$at" ]]; then
-  if output="$(git_remote push --force-with-lease="$claim:$at" origin ":$claim" 2>&1)"; then
-    printf '%s\n' "$output"
-    echo "Deleted the release's claim, $claim."
-  else
-    printf '%s\n' "$output" >&2
-    release_notice error "Could not delete the release's claim, $claim. It is a custom ref, which GitHub's branch list does not show. Re-run the failed jobs of this run, or delete it with git push origin :$claim."
-    exit 1
+delete_ref() {
+  local ref="$1" label="$2" seen output
+  seen="$(remote_oid git_remote "$ref")"
+  if [[ -n "$seen" ]]; then
+    if output="$(git_remote push --force-with-lease="$ref:$seen" origin ":$ref" 2>&1)"; then
+      printf '%s\n' "$output"
+      echo "Deleted the release's $label, $ref."
+    else
+      printf '%s\n' "$output" >&2
+      release_notice error "Could not delete the release's $label, $ref. It is a custom ref, which GitHub's branch list does not show. Re-run the failed jobs of this run, or delete it with git push origin :$ref."
+      exit 1
+    fi
   fi
-fi
+}
+
+delete_ref "$claim" "claim"
+delete_ref "$promote" "promotion claim"
 
 if ! dispatched="$(gh api --method POST "repos/$repository/actions/workflows/version.yml/dispatches" \
   -f ref="$default_branch" -F return_run_details=true)"; then
   release_notice error "Could not start version.yml on $default_branch to cut the next release. Re-run the failed jobs of this run."
   exit 1
 fi
+printf 'commit=%s\n' "$commit" >>"${GITHUB_OUTPUT:-/dev/null}"
 run_url="$(jq --raw-output '.html_url // empty' <<<"${dispatched:-null}" 2>/dev/null || true)"
 summary "$outcome Started version.yml on $default_branch to cut the intents that merged meanwhile${run_url:+: $run_url}."
