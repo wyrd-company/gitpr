@@ -35,4 +35,4 @@ gitpr approve <pr-id> --basis <source-head>:<base-head>
 gitpr close <pr-id> --reason integrated --destination main --commit <landed-commit-sha>
 ```
 
-You can also pass `--patch-id <id>`, or close the record as `abandoned` or `superseded`. To inspect the complete tag-base contract, see [Command reference](reference.md#tag-base-contract).
+You can also pass `--patch-id <id>`, or close the record as `abandoned` or `superseded`. To inspect the full command flags and refusal rules, see [Command reference](reference.md#gitpr-create).
