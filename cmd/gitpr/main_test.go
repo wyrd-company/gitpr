@@ -556,6 +556,7 @@ func idCommandInvocations(t *testing.T, legacyID string) map[string][]string {
 		"reopen":       {"reopen", legacyID, "01THREADIDNOTREACHED000000"},
 		"close":        {"close", legacyID, "--reason", "abandoned"},
 		"edit":         {"edit", legacyID, "--title", "refused"},
+		"export":       {"export", legacyID},
 		"delete":       {"delete", legacyID, "--force"},
 		"debug export": {"debug", "export", legacyID, "--to", t.TempDir()},
 	}
@@ -674,6 +675,54 @@ func TestReviewSummaryCommandOmitsBodiesAndKeepsVerdictBasis(t *testing.T) {
 		}
 		if strings.Contains(full, "interdiff_summary:") {
 			t.Fatalf("default contains summary: %s", full)
+		}
+	})
+}
+
+func TestExportCommandWritesMarkdownForRemoteFetchedRecord(t *testing.T) {
+	origin := t.TempDir()
+	cliGit(t, origin, "init", "--bare")
+
+	dir := newCLITestRepo(t)
+	cliGit(t, dir, "remote", "add", "origin", origin)
+	cliGit(t, dir, "push", "origin", "main")
+
+	var id string
+	withinDir(t, dir, func() {
+		id = strings.Fields(executeCLI(t, "create", "--title", "Export CLI record", "--description", "Export body"))[2]
+		review := executeCLI(t, "review", id)
+		find := func(field string) string {
+			match := regexp.MustCompile(`(?m)^    ` + field + `: ([0-9a-f]{40})$`).FindStringSubmatch(review)
+			if len(match) != 2 {
+				t.Fatalf("missing %s", field)
+			}
+			return match[1]
+		}
+		executeCLI(t, "comment", id, "--file", "sample.txt", "--line-start", "2", "--text", "CLI anchor note")
+		executeCLI(t, "approve", id, "--basis", find("source_head_sha")+":"+find("base_head_sha"))
+	})
+
+	cliGit(t, dir, "push", "origin", "refs/gitpr/pr/"+id+"/*:refs/gitpr/pr/"+id+"/*")
+
+	cloneDir := t.TempDir() + "/clone"
+	cliGit(t, t.TempDir(), "clone", origin, cloneDir)
+	cliGit(t, cloneDir, "fetch", "origin", "refs/gitpr/pr/"+id+"/*:refs/gitpr/pr/"+id+"/*")
+
+	withinDir(t, cloneDir, func() {
+		out := executeCLI(t, "export", id[:12])
+		if strings.Contains(out, dir) {
+			t.Fatalf("export leaked local source path %q:\n%s", dir, out)
+		}
+		for _, want := range []string{
+			"# Export CLI record",
+			"Export body",
+			"`accepted`",
+			"CLI anchor note",
+			"## Record History",
+		} {
+			if !strings.Contains(out, want) {
+				t.Errorf("export stdout missing %q:\n%s", want, out)
+			}
 		}
 	})
 }

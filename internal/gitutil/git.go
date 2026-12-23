@@ -57,6 +57,39 @@ func Open(path string) (*Repo, error) {
 	}, nil
 }
 
+// OpenAllowBare opens a Git repository from either a worktree or a bare Git directory.
+// Read-only commands that inspect only refs/gitpr/ metadata can work without a worktree.
+func OpenAllowBare(path string) (*Repo, error) {
+	if repo, err := Open(path); err == nil {
+		return repo, nil
+	}
+	if path == "" {
+		path = "."
+	}
+	absPath, err := filepath.Abs(path)
+	if err != nil {
+		return nil, err
+	}
+	isBare, err := runGit(context.Background(), absPath, "rev-parse", "--is-bare-repository")
+	if err != nil {
+		return nil, fmt.Errorf("determine repo root: %w", err)
+	}
+	if strings.TrimSpace(isBare) != "true" {
+		return Open(path)
+	}
+	commonDir, err := runGit(context.Background(), absPath, "rev-parse", "--git-common-dir")
+	if err != nil {
+		return nil, fmt.Errorf("determine git common dir: %w", err)
+	}
+	commonDir = strings.TrimSpace(commonDir)
+	if !filepath.IsAbs(commonDir) {
+		commonDir = filepath.Join(absPath, commonDir)
+	}
+	return &Repo{
+		CommonRoot: filepath.Clean(commonDir),
+	}, nil
+}
+
 func (r *Repo) CurrentBranch(ctx context.Context) (string, error) {
 	out, err := runGit(ctx, r.WorktreePath, "branch", "--show-current")
 	if err != nil {
