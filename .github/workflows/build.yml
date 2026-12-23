@@ -179,6 +179,10 @@ jobs:
   stage:
     name: Stage
     needs: prepare
+    # Without a condition of its own, GitHub skips this job when any job before
+    # it was skipped, as the build of a target the release leaves out is.
+    if: >-
+      !cancelled() && needs.prepare.result == 'success'
     runs-on: ubuntu-latest
     permissions:
       contents: write
