@@ -39,6 +39,19 @@ const (
 	commentSideValues   = "old|new"
 )
 
+var listAllExclusiveFlags = []string{"state", "status", "reason"}
+
+func formatFlagNames(names []string) string {
+	quoted := make([]string, len(names))
+	for i, n := range names {
+		quoted[i] = "`--" + n + "`"
+	}
+	if len(quoted) <= 1 {
+		return strings.Join(quoted, "")
+	}
+	return strings.Join(quoted[:len(quoted)-1], ", ") + ", or " + quoted[len(quoted)-1]
+}
+
 func main() {
 	rootCmd := newRootCmd()
 	rootCmd.SetOut(os.Stdout)
@@ -238,7 +251,7 @@ func newListCmd() *cobra.Command {
 			commandConstraintsAnnotation: strings.Join([]string{
 				"`--state` (and deprecated alias `--status`) accepts `" + listStateValues + "`; any other value is refused.",
 				"`--state` and `--status` cannot be used together.",
-				"`--all` cannot be combined with `--state`, `--status`, or `--reason`.",
+				"`--all` cannot be combined with " + formatFlagNames(listAllExclusiveFlags) + ".",
 				"`--reason` (`" + closureReasonValues + "`) requires closed state (`--state closed` or `--status closed`).",
 				"Unreadable legacy or newer-schema records are skipped with a count.",
 			}, "\n"),
@@ -257,8 +270,10 @@ func newListCmd() *cobra.Command {
 				filter = status
 			}
 			if all {
-				if cmd.Flags().Changed("state") || cmd.Flags().Changed("status") || reason != "" {
-					return errors.New("--all cannot be combined with --state, --status, or --reason")
+				for _, name := range listAllExclusiveFlags {
+					if cmd.Flags().Changed(name) {
+						return errors.New("--all cannot be combined with --state, --status, or --reason")
+					}
 				}
 				filter = "all"
 			}

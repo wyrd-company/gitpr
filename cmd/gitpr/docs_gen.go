@@ -49,7 +49,8 @@ func renderCommandReference(root *cobra.Command) string {
 
 	rootFlags := collectFlags(root, true)
 	if len(rootFlags) > 0 {
-		b.WriteString("## Global flags\n\n")
+		b.WriteString("## Root flags\n\n")
+		b.WriteString("These flags apply to the root `gitpr` command (`-v`/`--version` is root-only; `-h`/`--help` is also available on every subcommand).\n\n")
 		b.WriteString("| Flag | Short | Type | Default | Required | Description |\n")
 		b.WriteString("| --- | --- | --- | --- | --- | --- |\n")
 		for _, f := range rootFlags {
@@ -155,9 +156,7 @@ func collectPublicCommands(root *cobra.Command) []*cobra.Command {
 			if child.Hidden {
 				continue
 			}
-			if child.Runnable() || !child.HasAvailableSubCommands() || child.Name() == "completion" {
-				result = append(result, child)
-			}
+			result = append(result, child)
 			walk(child)
 		}
 	}
