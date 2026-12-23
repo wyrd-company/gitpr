@@ -246,25 +246,25 @@ func TestUserDocsGuardsCatchReferenceLinksAndNestedPages(t *testing.T) {
 		}
 	})
 
-	t.Run("inline links with single-quoted titles are validated", func(t *testing.T) {
+	t.Run("inline links with single-quoted and escaped titles are validated", func(t *testing.T) {
 		usagePath := filepath.Join(tmpDocs, "usage.md")
 		orig := readTextFile(t, usagePath)
 		defer func() { _ = os.WriteFile(usagePath, []byte(orig), 0o644) }()
 
-		mutated := orig + "\nSee [guide](reference.md#missing 'Guide') and [design](https://github.com/wyrd-company/gitpr/blob/main/docs/technical-designs/branch-based-pull-requests.yml 'Design notes').\n"
+		mutated := orig + "\nSee [guide](reference.md#missing 'User\\'s guide') and [design](https://github.com/wyrd-company/gitpr/blob/main/docs/technical-designs/branch-based-pull-requests.yml 'Bob\\'s design notes').\n"
 		if err := os.WriteFile(usagePath, []byte(mutated), 0o644); err != nil {
 			t.Fatal(err)
 		}
 		errs := validateDocsLinks(tmpDocs)
 		if !containsSubstring(errs, "unresolved fragment #missing") {
-			t.Fatalf("expected single-quoted broken fragment failure, got: %v", errs)
+			t.Fatalf("expected escaped single-quoted broken fragment failure, got: %v", errs)
 		}
 		if !containsSubstring(errs, "design document") {
-			t.Fatalf("expected single-quoted design-doc link failure, got: %v", errs)
+			t.Fatalf("expected escaped single-quoted design-doc link failure, got: %v", errs)
 		}
 	})
 
-	t.Run("inline code span does not satisfy asset usage", func(t *testing.T) {
+	t.Run("inline code spans (single-line, multiline, or split) do not satisfy asset usage", func(t *testing.T) {
 		orphanPath := filepath.Join(tmpDocs, "assets", "code-only.txt")
 		if err := os.WriteFile(orphanPath, []byte("code-only\n"), 0o644); err != nil {
 			t.Fatal(err)
@@ -282,13 +282,20 @@ func TestUserDocsGuardsCatchReferenceLinksAndNestedPages(t *testing.T) {
 		usagePath := filepath.Join(tmpDocs, "usage.md")
 		origUsage := readTextFile(t, usagePath)
 		defer func() { _ = os.WriteFile(usagePath, []byte(origUsage), 0o644) }()
-		if err := os.WriteFile(usagePath, []byte(origUsage+"\nLiteral `[Download](assets/code-only.txt)` syntax.\n"), 0o644); err != nil {
-			t.Fatal(err)
-		}
 
-		errs := validateDocsAssets(tmpDocs)
-		if !containsSubstring(errs, "unused asset") {
-			t.Fatalf("expected inline code span not to satisfy asset usage, got: %v", errs)
+		cases := []string{
+			"\nLiteral `[Download](assets/code-only.txt)` syntax.\n",
+			"\nWrapped `literal\n[Download](assets/code-only.txt)` syntax.\n",
+			"\nSeparated [Download]`code`(assets/code-only.txt) syntax.\n",
+		}
+		for _, extra := range cases {
+			if err := os.WriteFile(usagePath, []byte(origUsage+extra), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			errs := validateDocsAssets(tmpDocs)
+			if !containsSubstring(errs, "unused asset") {
+				t.Fatalf("expected %q not to satisfy asset usage, got: %v", extra, errs)
+			}
 		}
 	})
 
@@ -729,7 +736,7 @@ func parseFrontMatterErr(name, content string) (pageFrontMatter, error) {
 }
 
 var (
-	inlineLinkRE    = regexp.MustCompile(`!?\[[^\]]*\]\((?:<([^>]+)>|([^)\s]+))(?:[ \t]+(?:"[^"]*"|'[^']*'|\([^)]*\)))?[ \t]*\)`)
+	inlineLinkRE    = regexp.MustCompile(`!?\[[^\]]*\]\((?:<([^>]+)>|([^)\s]+))(?:[ \t]+(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\((?:\\.|[^)\\])*\)))?[ \t]*\)`)
 	refDefInlineRE  = regexp.MustCompile(`^[ ]{0,3}\[([^\]]+)\]:[ \t]*(?:<([^>]+)>|(\S+))`)
 	refDefLabelOnly = regexp.MustCompile(`^[ ]{0,3}\[([^\]]+)\]:[ \t]*$`)
 	refDefDestLine  = regexp.MustCompile(`^[ \t]*(?:<([^>]+)>|(\S+))`)
@@ -738,29 +745,55 @@ var (
 	shortcutRefRE   = regexp.MustCompile(`!?\[([^\]]+)\]`)
 )
 
-// stripInlineCodeSpans removes CommonMark inline backtick code spans from a
-// line so literal link syntax inside code is never mistaken for a rendered link.
-func stripInlineCodeSpans(line string) string {
+// stripInlineCodeSpans replaces CommonMark inline backtick code spans (including
+// multiline spans) with spaces while preserving line breaks, so literal syntax
+// inside code is ignored and adjacent tokens on either side never merge.
+func stripInlineCodeSpans(text string) string {
 	var b strings.Builder
+	b.Grow(len(text))
 	i := 0
-	for i < len(line) {
-		if line[i] != '`' {
-			b.WriteByte(line[i])
+	for i < len(text) {
+		if text[i] != '`' {
+			b.WriteByte(text[i])
 			i++
 			continue
 		}
 		j := i
-		for j < len(line) && line[j] == '`' {
+		for j < len(text) && text[j] == '`' {
 			j++
 		}
-		delim := line[i:j]
-		closeIdx := strings.Index(line[j:], delim)
-		if closeIdx < 0 {
+		delim := text[i:j]
+		// Find exact matching backtick run (not part of a longer run).
+		searchFrom := j
+		matched := -1
+		for searchFrom < len(text) {
+			idx := strings.Index(text[searchFrom:], delim)
+			if idx < 0 {
+				break
+			}
+			pos := searchFrom + idx
+			beforeOK := pos == 0 || text[pos-1] != '`'
+			afterOK := pos+len(delim) == len(text) || text[pos+len(delim)] != '`'
+			if beforeOK && afterOK {
+				matched = pos
+				break
+			}
+			searchFrom = pos + 1
+		}
+		if matched < 0 {
 			b.WriteString(delim)
 			i = j
 			continue
 		}
-		i = j + closeIdx + len(delim)
+		// Replace the code span with spaces, preserving newlines so line numbers remain aligned.
+		spanEnd := matched + len(delim)
+		b.WriteByte(' ')
+		for k := i; k < spanEnd; k++ {
+			if text[k] == '\n' {
+				b.WriteByte('\n')
+			}
+		}
+		i = spanEnd
 	}
 	return b.String()
 }
@@ -819,18 +852,29 @@ func extractMarkdownTargets(content string) ([]string, []string) {
 		}
 	}
 
-	// Second pass: inline links, autolinks, and used reference links (full, collapsed, shortcut).
+	// Second pass: strip inline code spans across non-fenced text (handling
+	// multiline code spans without merging surrounding tokens), then extract
+	// inline links, autolinks, and used reference links.
+	var nonFenceLines []string
 	inFence = false
 	for i, line := range lines {
 		trimmed := strings.TrimSpace(line)
 		if strings.HasPrefix(trimmed, "```") {
 			inFence = !inFence
+			nonFenceLines = append(nonFenceLines, "")
 			continue
 		}
 		if inFence || defLines[i] {
+			nonFenceLines = append(nonFenceLines, "")
 			continue
 		}
-		cleanedLine := stripInlineCodeSpans(line)
+		nonFenceLines = append(nonFenceLines, line)
+	}
+	cleanedText := stripInlineCodeSpans(strings.Join(nonFenceLines, "\n"))
+	for _, cleanedLine := range strings.Split(cleanedText, "\n") {
+		if cleanedLine == "" {
+			continue
+		}
 		for _, m := range inlineLinkRE.FindAllStringSubmatch(cleanedLine, -1) {
 			url := m[1]
 			if url == "" {

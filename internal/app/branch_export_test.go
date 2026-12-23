@@ -478,6 +478,56 @@ func TestFormatRecordMarkdownSanitizesAbsoluteAnchorsClosesFencesAndTracksOutdat
 			t.Errorf("export missing %q:\n%s", want, md)
 		}
 	}
+
+	// Verify Windows drive/UNC anchors are sanitized on Linux too, and valid
+	// fenced code blocks inside list items do not receive an extra closing fence.
+	winPR := rev1
+	winPR.Description = "- Example:\n  ```go\n  fmt.Println(\"ok\")\n  ```\n- Inline fence:\n  - ```sh\n    echo ok\n    ```"
+	winPR.Threads = []model.Thread{
+		{
+			ID:     "01THWINDRIVE00000000000001",
+			Kind:   model.ThreadAnchored,
+			Status: model.ThreadOpen,
+			Anchor: &model.ThreadAnchor{
+				SourceHeadSHA: headA,
+				BaseHeadSHA:   baseA,
+				File:          `C:\Users\bob\secret\notes.txt`,
+				Side:          model.DiffSideSource,
+				LineStart:     1,
+				LineEnd:       1,
+			},
+			Comments: []model.ThreadComment{{Body: "Win drive", Timestamp: t1, SourceHeadSHA: headA, BaseHeadSHA: baseA}},
+		},
+		{
+			ID:     "01THWINUNC0000000000000002",
+			Kind:   model.ThreadAnchored,
+			Status: model.ThreadOpen,
+			Anchor: &model.ThreadAnchor{
+				SourceHeadSHA: headA,
+				BaseHeadSHA:   baseA,
+				File:          `\\fileserver\private\share\audit.txt`,
+				Side:          model.DiffSideSource,
+				LineStart:     3,
+				LineEnd:       3,
+			},
+			Comments: []model.ThreadComment{{Body: "Win UNC", Timestamp: t1, SourceHeadSHA: headA, BaseHeadSHA: baseA}},
+		},
+	}
+	winMD := FormatRecordMarkdown(winPR, nil)
+	for _, forbidden := range []string{`C:\Users\bob`, `fileserver`, `private`} {
+		if strings.Contains(winMD, forbidden) {
+			t.Errorf("Windows anchor leaked %q:\n%s", forbidden, winMD)
+		}
+	}
+	for _, want := range []string{
+		"- **Anchor:** `<redacted-path>/notes.txt` (`source` (new), line 1)",
+		"- **Anchor:** `<redacted-path>/audit.txt` (`source` (new), line 3)",
+		"    echo ok\n    ```\n\n## Review Events",
+	} {
+		if !strings.Contains(winMD, want) {
+			t.Errorf("Windows/list-fence export missing %q:\n%s", want, winMD)
+		}
+	}
 }
 
 func runExportGit(t *testing.T, dir string, args ...string) string {
