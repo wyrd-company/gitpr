@@ -17,6 +17,11 @@ claim_ref() {
   printf '%s\n' "refs/intentional-release/claim/$1"
 }
 
+# The promotion claim of promote.yml on the release commit: a custom ref.
+promote_ref() {
+  printf '%s\n' "refs/intentional-release/promote/$1"
+}
+
 # The run ID a cut record or claim records in its message, from the
 # fetched commit given.
 recorded_run_id() {

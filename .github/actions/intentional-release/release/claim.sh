@@ -19,7 +19,7 @@
 # Runs in a checkout of the release's version tag, with GH_TOKEN holding a
 # token with contents write.
 #
-# Usage: claim.sh <release> <plan>
+# Usage: claim.sh <release> <plan> [claim|promote]
 # Writes claimed=true or claimed=false to $GITHUB_OUTPUT. A claim also
 # outputs each release unit's tag for the hook calls.
 set -euo pipefail
@@ -29,11 +29,29 @@ source "$(dirname "${BASH_SOURCE[0]}")/refs.sh"
 
 release="${1:?the version tag of the release is required}"
 plan="${2:?the plan of the release is required}"
+mode="${3:-claim}"
 commit="${GITHUB_SHA:?the release commit is required}"
 run_id="${GITHUB_RUN_ID:?the run ID is required}"
 runs="${GITHUB_SERVER_URL:-https://github.com}/${GITHUB_REPOSITORY:?the repository is required}/actions/runs"
 mark="$(in_flight_mark_ref)"
-claim="$(claim_ref "$commit")"
+case "$mode" in
+  claim)
+    claim="$(claim_ref "$commit")"
+    workflow_name="release.yml"
+    label="release"
+    record_subject="Claim release $release at $commit for workflow run $run_id"
+    ;;
+  promote)
+    claim="$(promote_ref "$commit")"
+    workflow_name="promote.yml"
+    label="promotion of release"
+    record_subject="Claim promotion of release $release at $commit for workflow run $run_id"
+    ;;
+  *)
+    echo "::error::Unknown claim mode $mode: use claim or promote."
+    exit 2
+    ;;
+esac
 
 claimed() {
   printf 'claimed=%s\n' "$1" >>"${GITHUB_OUTPUT:-/dev/null}"
@@ -46,7 +64,11 @@ claim_nothing() {
 }
 
 if [[ "${GITHUB_REF:-}" != "refs/tags/$release" ]]; then
-  echo "::error::This run is at ${GITHUB_REF:-no ref}, not at the release's version tag $release. Run release.yml at that tag."
+  echo "::error::This run is at ${GITHUB_REF:-no ref}, not at the release's version tag $release. Run $workflow_name at that tag."
+  exit 1
+fi
+if [[ "$mode" == promote && -n "${COMMIT:-}" && "$COMMIT" != "$commit" ]]; then
+  echo "::error::The promotion commit input $COMMIT does not match the checked-out tag commit $commit for $release."
   exit 1
 fi
 if ! jq --exit-status --arg release "$release" '.units[0].tag == $release' <<<"$plan" >/dev/null 2>&1; then
@@ -66,7 +88,7 @@ fi
 empty_tree="$(git mktree </dev/null)"
 record="$(git -c user.name='github-actions[bot]' \
   -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
-  commit-tree "$empty_tree" -m "Claim release $release at $commit for workflow run $run_id")"
+  commit-tree "$empty_tree" -m "$record_subject")"
 if output="$(git_remote push --force-with-lease="$claim:" origin "$record:$claim" 2>&1)"; then
   printf '%s\n' "$output"
 else
@@ -83,9 +105,9 @@ else
     exit 1
   fi
   if [[ "$holder" != "$run_id" ]]; then
-    claim_nothing "Run $runs/$holder holds the release $release, so this run claims nothing."
+    claim_nothing "Run $runs/$holder holds the $label $release, so this run claims nothing."
   fi
-  echo "An earlier attempt of this run created $claim, so this run holds the release."
+  echo "An earlier attempt of this run created $claim, so this run holds the $label."
   record="$held"
 fi
 
@@ -101,4 +123,4 @@ fi
 tags="$(jq --compact-output '.units | map({key: .id, value: .tag}) | from_entries' <<<"$plan")"
 printf 'tags=%s\n' "$tags" >>"${GITHUB_OUTPUT:-/dev/null}"
 claimed true
-summary "This run claimed the release $release at $commit."
+summary "This run claimed the $label $release at $commit."
