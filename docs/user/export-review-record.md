@@ -20,7 +20,7 @@ The generated Markdown includes:
 - The PR description and any closure or merge provenance.
 - Every review event in chronological order with its verdict, event ID, timestamp, full 40-character source head, base head, merge base and predecessor event ID.
 - Every comment thread with its kind, resolution status, outdated flag, file anchor and heads, all comments with timestamps, heads and post-closure markers.
-- A chronological record history derived from `refs/gitpr/pr/<id>/meta` commits (creation, title and description edits, comments, thread resolve/reopen transitions, verdicts, merge and closure).
+- A chronological record history derived from `refs/gitpr/pr/<id>/meta` commits (creation, title and description edits, comments, thread resolve/reopen and outdated transitions, verdicts, merge and closure).
 
 Local machine paths stored on the record (`source_worktree_path` and `repository_root`) are omitted from the Markdown output.
 

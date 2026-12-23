@@ -475,15 +475,23 @@ func (s *Store) LoadPR(id string) (model.PR2, string, error) {
 // LoadPRHistory returns the chronological schema-2 metadata snapshots for a PR
 // from oldest commit to the current tip of refs/gitpr/pr/<id>/meta.
 func (s *Store) LoadPRHistory(id string) ([]RecordRevision, error) {
-	resolvedID, err := s.resolvePRID(id)
+	_, metaVersion, err := s.LoadPR(id)
 	if err != nil {
 		return nil, err
 	}
-	if _, _, err := s.LoadPR(resolvedID); err != nil {
-		return nil, err
+	return s.LoadPRHistoryAt(metaVersion)
+}
+
+// LoadPRHistoryAt returns the chronological schema-2 metadata snapshots from
+// the oldest commit up to the exact metadata commit SHA, ensuring snapshot
+// consistency when refs move concurrently.
+func (s *Store) LoadPRHistoryAt(metaCommit string) ([]RecordRevision, error) {
+	metaCommit = strings.TrimSpace(metaCommit)
+	if metaCommit == "" {
+		return nil, errors.New("metadata commit SHA is required")
 	}
 
-	out, err := runGit(context.Background(), s.repo.CommonRoot, "log", "--reverse", "--format=%H%x09%cI", s.metaRef(resolvedID))
+	out, err := runGit(context.Background(), s.repo.CommonRoot, "log", "--reverse", "--format=%H%x09%cI", metaCommit)
 	if err != nil {
 		return nil, err
 	}

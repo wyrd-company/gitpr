@@ -251,8 +251,8 @@ func newListCmd() *cobra.Command {
 			commandConstraintsAnnotation: strings.Join([]string{
 				"`--state` (and deprecated alias `--status`) accepts `" + listStateValues + "`; any other value is refused.",
 				"`--state` and `--status` cannot be used together.",
-				"`--all` cannot be combined with " + formatFlagNames(listAllExclusiveFlags) + ".",
-				"`--reason` (`" + closureReasonValues + "`) requires closed state (`--state closed` or `--status closed`).",
+				"`--all` cannot be combined with `--state`, `--status`, or a non-empty `--reason`.",
+				"A non-empty `--reason` (`" + closureReasonValues + "`) requires closed state (`--state closed` or `--status closed`).",
 				"Unreadable legacy or newer-schema records are skipped with a count.",
 			}, "\n"),
 		},
@@ -625,7 +625,7 @@ func newCommentCmd() *cobra.Command {
 			prIDCommandAnnotation: "true",
 			commandConstraintsAnnotation: strings.Join([]string{
 				"Requires `--text` or `--text-file` (mutually exclusive; rejects blank paths and blank bodies).",
-				"Requires `--pr-level`, `--thread <thread-id>`, or `--file` with `--line-start` > 0.",
+				"Requires `--pr-level`, `--thread <thread-id>`, or `--file` with `--line-start` > 0 (when `--line-end` is non-zero, it must be greater than or equal to `--line-start`).",
 				"`--pr-level` cannot be combined with `--file`, `--line-start`, `--line-end`, or `--side`.",
 				"`--side` accepts `" + commentSideValues + "` (defaults to `new`).",
 				"Optional head flags (`--basis` or both `--source-head` and `--base-head`, mutually exclusive) override live heads and must be full 40-character lowercase commit SHAs.",
@@ -866,8 +866,8 @@ func newExportCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			cmd.Print(out)
-			return nil
+			_, err = io.WriteString(cmd.OutOrStdout(), out)
+			return err
 		},
 	}
 }
