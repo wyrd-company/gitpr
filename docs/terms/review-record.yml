@@ -1,0 +1,4 @@
+$schema: https://refinery.systems/ontology/term
+title: Review record
+description: >-
+  A schema-2 branch-based pull request stored under refs/gitpr/pr/<id>/meta. It binds a source branch to a branch or immutable tag base, holds append-only review events and comment threads, and ends as merged or closed.

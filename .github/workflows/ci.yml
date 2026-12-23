@@ -19,34 +19,24 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           persist-credentials: false
 
       - name: Set up Go
-        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5  # v7.1.0
         with:
           go-version-file: go.mod
           cache: true
           cache-dependency-path: go.sum
 
-      # Run task check's commands directly; Task is not required on the runner.
-      - name: Check formatting
+      - name: Set up Task
+        uses: go-task/setup-task@a00fbb05ce67b35648be3c78cbc9fd85354c757e  # v2.2.0
+
+      - name: Install Markdown and YAML linters
         run: |
-          files="$(gofmt -l .)"
-          if [ -n "$files" ]; then
-            echo "gofmt: the following files are not formatted:" >&2
-            echo "$files" >&2
-            exit 1
-          fi
+          pipx install rumdl==0.4.2
+          pipx install ryl==0.30.1
 
-      - name: Static analysis
-        run: go vet -tags=test ./...
-
-      - name: Go tests
-        run: go test -tags=test ./...
-
-      - name: Homebrew formula tests
-        run: |
-          bash -n scripts/render-homebrew-formula.sh scripts/test-homebrew.sh
-          bash scripts/test-homebrew.sh
+      - name: Run repository checks
+        run: task check

@@ -1,0 +1,4 @@
+$schema: https://refinery.systems/ontology/term
+title: Tag base
+description: >-
+  An immutable lightweight or annotated Git tag used as a review record's base instead of a branch. The record pins both the tag object and peeled commit; verdicts refuse any tag drift and merge is refused in favour of integrated closure.

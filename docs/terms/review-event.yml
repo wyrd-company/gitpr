@@ -1,0 +1,4 @@
+$schema: https://refinery.systems/ontology/term
+title: Review event
+description: >-
+  An immutable accepted or rejected judgment appended to a review record for one exact source-head and base-head commit pair, with its merge base, timestamp and predecessor event ID.
