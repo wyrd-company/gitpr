@@ -11,7 +11,7 @@ vars:
 
 tasks:
   default:
-    desc: Show available tasks
+    desc: List the tasks
     cmds:
       - task --list
     silent: true
@@ -20,7 +20,13 @@ tasks:
     desc: Build the gitpr CLI into ./bin/gitpr
     cmds:
       - mkdir -p "{{.BIN_DIR}}"
-      - VERSION="$(tagver)"; go build -ldflags "-X main.version=$VERSION" -o "{{.BIN_PATH}}" ./cmd/gitpr
+      - |
+          if command -v tagver >/dev/null 2>&1; then
+            VERSION="$(tagver)"
+          else
+            VERSION="dev"
+          fi
+          go build -ldflags "-X main.version=$VERSION" -o "{{.BIN_PATH}}" ./cmd/gitpr
 
   version:
     desc: Print the calculated release version
@@ -49,27 +55,73 @@ tasks:
     desc: Fail and name any tracked Go file that is not gofmt-formatted
     cmds:
       - |
-        files="$(gofmt -l .)"
-        if [ -n "$files" ]; then
-          echo "gofmt: the following files are not formatted:" >&2
-          echo "$files" >&2
-          exit 1
-        fi
+          files="$(gofmt -l .)"
+          if [ -n "$files" ]; then
+            echo "gofmt: the following files are not formatted:" >&2
+            echo "$files" >&2
+            exit 1
+          fi
     silent: true
 
-  test:
-    desc: Run the Go test suite
+  format:
+    desc: Rewrite Go, Markdown and YAML files to the repository's formatting
+    cmds:
+      - gofmt -w .
+      - rumdl fmt .
+      - ryl format .
+
+  docs:generate:
+    desc: Regenerate docs/user/reference.md from the CLI command definitions
+    cmds:
+      - GITPR_BLESS=1 go test ./cmd/gitpr -run TestGeneratedCommandReferenceIsCurrent
+
+  docs:check:
+    desc: Verify generated command reference freshness, links, design-doc link bans, nav and declared asset usage
+    cmds:
+      - go test ./cmd/gitpr -run 'TestGeneratedCommandReferenceIsCurrent|TestUserDocs'
+
+  demo:
+    desc: Record the VHS terminal demo into docs/user/assets/demo.gif
     deps:
-      - fmt:check
+      - build
+    cmds:
+      - PATH="$PWD/{{.BIN_DIR}}:$PATH" vhs docs/demo.tape
+
+  lint:
+    desc: Check formatting, static analysis, documentation guards, Markdown and YAML without modifying files
+    cmds:
+      - task: fmt:check
+      - go vet -tags=test ./...
+      - task: docs:check
+      - rumdl check .
+      - ryl check .
+      - ryl format --check .
+
+  lint:commit-msg:
+    silent: true
+    desc: Check a commit message follows Conventional Commits
+    cmds:
+      - |
+          subject=$(head -n 1 {{.CLI_ARGS}})
+          case "$subject" in Merge\ *|Revert\ *|fixup!\ *|squash!\ *) exit 0 ;; esac
+          if ! printf '%s\n' "$subject" | grep -Eq '^(feat|fix|docs|style|refactor|perf|test|build|ci|chore|revert)(\([^)]+\))?!?: .+'; then
+            echo "The commit message does not follow Conventional Commits: $subject" >&2
+            exit 1
+          fi
+
+  test:
+    desc: Run the full Go test suite
     cmds:
       - go test -tags=test ./...
 
   check:
-    desc: Run formatting, static analysis, and tests
+    desc: Run everything CI runs, before pushing
     cmds:
-      - task: fmt:check
-      - go vet -tags=test ./...
-      - go test -tags=test ./...
+      - task: lint
+      - task: test
+      - task: build
+      - bash -n scripts/render-homebrew-formula.sh scripts/test-homebrew.sh
+      - bash scripts/test-homebrew.sh
 
   release:
     desc: Show release tasks
@@ -104,9 +156,9 @@ tasks:
     desc: Print the current UAT paths
     cmds:
       - |
-        printf "Repo:      %s\n" "$PWD/{{.UAT_REPO}}"
-        printf "Worktree:  %s\n" "$PWD/{{.UAT_FEATURE}}"
-        printf "Binary:    %s\n" "$PWD/{{.BIN_PATH}}"
+          printf "Repo:      %s\n" "$PWD/{{.UAT_REPO}}"
+          printf "Worktree:  %s\n" "$PWD/{{.UAT_FEATURE}}"
+          printf "Binary:    %s\n" "$PWD/{{.BIN_PATH}}"
 
   uat:setup:
     desc: Create a disposable UAT repo and feature worktree under .tmp/uat
@@ -121,64 +173,64 @@ tasks:
       - printf "base\n" > {{.UAT_REPO}}/app.txt
       - mkdir -p {{.UAT_REPO}}/config {{.UAT_REPO}}/web
       - |
-        cat > {{.UAT_REPO}}/config/app.yaml <<'EOF'
-        app:
-          name: gitpr-uat
-          environment: dev
-        review:
-          required: false
-          owners:
-            - platform
-        EOF
+          cat > {{.UAT_REPO}}/config/app.yaml <<'EOF'
+          app:
+            name: gitpr-uat
+            environment: dev
+          review:
+            required: false
+            owners:
+              - platform
+          EOF
       - |
-        cat > {{.UAT_REPO}}/web/main.ts <<'EOF'
-        export function greet(name: string): string {
-          return `hello, ${name}`;
-        }
+          cat > {{.UAT_REPO}}/web/main.ts <<'EOF'
+          export function greet(name: string): string {
+            return `hello, ${name}`;
+          }
 
-        console.log(greet("world"));
-        EOF
+          console.log(greet("world"));
+          EOF
       - git -C {{.UAT_REPO}} add app.txt
       - git -C {{.UAT_REPO}} add config/app.yaml web/main.ts
       - git -C {{.UAT_REPO}} commit -m "base"
       - git -C {{.UAT_REPO}} worktree add -b feature "$PWD/{{.UAT_FEATURE}}" HEAD
       - printf "feature\n" >> {{.UAT_FEATURE}}/app.txt
       - |
-        cat > {{.UAT_FEATURE}}/config/app.yaml <<'EOF'
-        app:
-          name: gitpr-uat
-          environment: test
-        review:
-          required: true
-          owners:
-            - platform
-            - qa
-        EOF
+          cat > {{.UAT_FEATURE}}/config/app.yaml <<'EOF'
+          app:
+            name: gitpr-uat
+            environment: test
+          review:
+            required: true
+            owners:
+              - platform
+              - qa
+          EOF
       - |
-        cat > {{.UAT_FEATURE}}/web/main.ts <<'EOF'
-        export function greet(name: string): string {
-          return `hello, ${name}!`;
-        }
+          cat > {{.UAT_FEATURE}}/web/main.ts <<'EOF'
+          export function greet(name: string): string {
+            return `hello, ${name}!`;
+          }
 
-        export function sum(a: number, b: number): number {
-          return a + b;
-        }
+          export function sum(a: number, b: number): number {
+            return a + b;
+          }
 
-        console.log(greet("world"));
-        EOF
+          console.log(greet("world"));
+          EOF
       - git -C {{.UAT_FEATURE}} add app.txt
       - git -C {{.UAT_FEATURE}} add config/app.yaml web/main.ts
       - git -C {{.UAT_FEATURE}} commit -m "feature change"
       - |
-        printf "\nUAT environment ready.\n\n"
-        printf "Repo:      %s\n" "$PWD/{{.UAT_REPO}}"
-        printf "Worktree:  %s\n" "$PWD/{{.UAT_FEATURE}}"
-        printf "Binary:    %s\n\n" "$PWD/{{.BIN_PATH}}"
-        printf "Suggested next steps:\n"
-        printf "  cd %s\n" "$PWD/{{.UAT_FEATURE}}"
-        printf "  \"%s\" create --title \"Feature PR\" --description \"UAT run\"\n" "$PWD/{{.BIN_PATH}}"
-        printf "  cd %s\n" "$PWD/{{.UAT_REPO}}"
-        printf "  \"%s\" list --status open\n" "$PWD/{{.BIN_PATH}}"
+          printf "\nUAT environment ready.\n\n"
+          printf "Repo:      %s\n" "$PWD/{{.UAT_REPO}}"
+          printf "Worktree:  %s\n" "$PWD/{{.UAT_FEATURE}}"
+          printf "Binary:    %s\n\n" "$PWD/{{.BIN_PATH}}"
+          printf "Suggested next steps:\n"
+          printf "  cd %s\n" "$PWD/{{.UAT_FEATURE}}"
+          printf "  \"%s\" create --title \"Feature PR\" --description \"UAT run\"\n" "$PWD/{{.BIN_PATH}}"
+          printf "  cd %s\n" "$PWD/{{.UAT_REPO}}"
+          printf "  \"%s\" list --status open\n" "$PWD/{{.BIN_PATH}}"
 
   uat:reset:
     desc: Recreate the disposable UAT repo and worktree from scratch

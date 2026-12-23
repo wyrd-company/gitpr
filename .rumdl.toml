@@ -1,0 +1,11 @@
+# Prose is never hard-wrapped: each paragraph, list item and block quote is one
+# line, and editors wrap it for the reader. `rumdl fmt` joins wrapped lines.
+[global]
+# Changelogs are written by Intentional; never rewrite them by hand.
+exclude = ["CHANGELOG.md", "docs/user/CHANGELOG.md"]
+enable = ["MD013"]
+
+[MD013]
+line-length = 0
+reflow = true
+reflow-mode = "normalize"
