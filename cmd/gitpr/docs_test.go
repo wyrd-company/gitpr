@@ -133,9 +133,12 @@ func TestUserDocsCommandContractMatchesCLI(t *testing.T) {
 	withinDir(t, dir, func() {
 		id := strings.Fields(executeCLI(t, "create", "--title", "Contract check"))[2]
 
-		// `list --state all` is accepted (matches documented `open|merged|closed|all`).
+		// `list --state all` and `list --all --reason ""` are accepted.
 		if out := executeCLI(t, "list", "--state", "all"); !strings.Contains(out, "Contract check") {
 			t.Fatalf("list --state all = %q, want PR listed", out)
+		}
+		if out := executeCLI(t, "list", "--all", "--reason", ""); !strings.Contains(out, "Contract check") {
+			t.Fatalf("list --all --reason \"\" = %q, want PR listed", out)
 		}
 
 		refusals := []struct {
@@ -330,8 +333,8 @@ func TestUserDocsTutorialAndQuickstartExecuteCleanly(t *testing.T) {
 		}, "\n")
 		postCleanupCheck := `test ! -e "$SAVED_TUTORIAL_DIR"`
 
-		// Also capture the documented verification block output itself (block before export)
-		// to verify the tutorial's own commands print the merged record and feature commit.
+		// Also capture the documented verification block's list and log commands
+		// separately so a broken `git log` cannot pass by matching the PR title in `gitpr list`.
 		verifyIdx := -1
 		for i, blk := range blocks {
 			if strings.Contains(blk, "gitpr list --state merged") && strings.Contains(blk, "git log --oneline") {
@@ -342,8 +345,27 @@ func TestUserDocsTutorialAndQuickstartExecuteCleanly(t *testing.T) {
 		if verifyIdx < 0 {
 			t.Fatal("docs/user/getting-started.md missing verification block with `gitpr list --state merged` and `git log --oneline`")
 		}
+		var verifyLines []string
+		for _, line := range strings.Split(blocks[verifyIdx], "\n") {
+			trimmed := strings.TrimSpace(line)
+			if trimmed == "" {
+				continue
+			}
+			verifyLines = append(verifyLines, trimmed)
+		}
+		if len(verifyLines) < 2 {
+			t.Fatalf("expected separate list and log lines in tutorial verification block, got: %q", blocks[verifyIdx])
+		}
 		instrumented := append([]string(nil), blocks[:len(blocks)-1]...)
-		instrumented[verifyIdx] = "VERIFY_OUT=$(\n" + blocks[verifyIdx] + "\n)\nprintf '%s\\n' \"$VERIFY_OUT\"\nprintf '%s\\n' \"$VERIFY_OUT\" | grep -q \"$PR_ID\"\nprintf '%s\\n' \"$VERIFY_OUT\" | grep -q \"merged\"\nprintf '%s\\n' \"$VERIFY_OUT\" | grep -q \"Add prep step\""
+		instrumented[verifyIdx] = strings.Join([]string{
+			`VERIFY_LIST_OUT=$(` + verifyLines[0] + `)`,
+			`printf '%s\n' "$VERIFY_LIST_OUT"`,
+			`printf '%s\n' "$VERIFY_LIST_OUT" | grep -q "$PR_ID"`,
+			`printf '%s\n' "$VERIFY_LIST_OUT" | grep -q "merged"`,
+			`VERIFY_LOG_OUT=$(` + verifyLines[1] + `)`,
+			`printf '%s\n' "$VERIFY_LOG_OUT"`,
+			`printf '%s\n' "$VERIFY_LOG_OUT" | grep -q "Add prep step"`,
+		}, "\n")
 
 		script := "set -euo pipefail\n" + strings.Join(instrumented, "\n") + "\n" + verifyProbe + "\n" + cleanupBlock + "\n" + postCleanupCheck + "\n"
 		cmd := exec.Command("bash", "-c", script)
