@@ -158,6 +158,7 @@ func TestUserDocsCommandContractMatchesCLI(t *testing.T) {
 			{"close missing --reason", []string{"close", id}},
 			{"delete missing --force", []string{"delete", id}},
 			{"comment --pr-level with --file", []string{"comment", id, "--pr-level", "--file", "sample.txt", "--text", "note"}},
+			{"comment --line-end less than --line-start", []string{"comment", id, "--file", "sample.txt", "--line-start", "8", "--line-end", "6", "--text", "Range"}},
 		}
 
 		for _, tc := range refusals {
@@ -242,6 +243,52 @@ func TestUserDocsGuardsCatchReferenceLinksAndNestedPages(t *testing.T) {
 		errs := validateDocsLinks(tmpDocs)
 		if !containsSubstring(errs, "design document") {
 			t.Fatalf("expected multiline reference-style design-doc link failure, got: %v", errs)
+		}
+	})
+
+	t.Run("inline links with single-quoted titles are validated", func(t *testing.T) {
+		usagePath := filepath.Join(tmpDocs, "usage.md")
+		orig := readTextFile(t, usagePath)
+		defer func() { _ = os.WriteFile(usagePath, []byte(orig), 0o644) }()
+
+		mutated := orig + "\nSee [guide](reference.md#missing 'Guide') and [design](https://github.com/wyrd-company/gitpr/blob/main/docs/technical-designs/branch-based-pull-requests.yml 'Design notes').\n"
+		if err := os.WriteFile(usagePath, []byte(mutated), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		errs := validateDocsLinks(tmpDocs)
+		if !containsSubstring(errs, "unresolved fragment #missing") {
+			t.Fatalf("expected single-quoted broken fragment failure, got: %v", errs)
+		}
+		if !containsSubstring(errs, "design document") {
+			t.Fatalf("expected single-quoted design-doc link failure, got: %v", errs)
+		}
+	})
+
+	t.Run("inline code span does not satisfy asset usage", func(t *testing.T) {
+		orphanPath := filepath.Join(tmpDocs, "assets", "code-only.txt")
+		if err := os.WriteFile(orphanPath, []byte("code-only\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = os.Remove(orphanPath) }()
+
+		manifestPath := filepath.Join(tmpDocs, "docs.yml")
+		origManifest := readTextFile(t, manifestPath)
+		defer func() { _ = os.WriteFile(manifestPath, []byte(origManifest), 0o644) }()
+		updatedManifest := strings.Replace(origManifest, "  - assets/social-image.png\n", "  - assets/social-image.png\n  - assets/code-only.txt\n", 1)
+		if err := os.WriteFile(manifestPath, []byte(updatedManifest), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		usagePath := filepath.Join(tmpDocs, "usage.md")
+		origUsage := readTextFile(t, usagePath)
+		defer func() { _ = os.WriteFile(usagePath, []byte(origUsage), 0o644) }()
+		if err := os.WriteFile(usagePath, []byte(origUsage+"\nLiteral `[Download](assets/code-only.txt)` syntax.\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		errs := validateDocsAssets(tmpDocs)
+		if !containsSubstring(errs, "unused asset") {
+			t.Fatalf("expected inline code span not to satisfy asset usage, got: %v", errs)
 		}
 	})
 
@@ -682,7 +729,7 @@ func parseFrontMatterErr(name, content string) (pageFrontMatter, error) {
 }
 
 var (
-	inlineLinkRE    = regexp.MustCompile(`!?\[[^\]]*\]\((?:<([^>]+)>|([^)\s]+))(?:\s+"[^"]*")?\)`)
+	inlineLinkRE    = regexp.MustCompile(`!?\[[^\]]*\]\((?:<([^>]+)>|([^)\s]+))(?:[ \t]+(?:"[^"]*"|'[^']*'|\([^)]*\)))?[ \t]*\)`)
 	refDefInlineRE  = regexp.MustCompile(`^[ ]{0,3}\[([^\]]+)\]:[ \t]*(?:<([^>]+)>|(\S+))`)
 	refDefLabelOnly = regexp.MustCompile(`^[ ]{0,3}\[([^\]]+)\]:[ \t]*$`)
 	refDefDestLine  = regexp.MustCompile(`^[ \t]*(?:<([^>]+)>|(\S+))`)
@@ -690,6 +737,33 @@ var (
 	refLinkUsageRE  = regexp.MustCompile(`!?\[([^\]]+)\]\[([^\]]*)\]`)
 	shortcutRefRE   = regexp.MustCompile(`!?\[([^\]]+)\]`)
 )
+
+// stripInlineCodeSpans removes CommonMark inline backtick code spans from a
+// line so literal link syntax inside code is never mistaken for a rendered link.
+func stripInlineCodeSpans(line string) string {
+	var b strings.Builder
+	i := 0
+	for i < len(line) {
+		if line[i] != '`' {
+			b.WriteByte(line[i])
+			i++
+			continue
+		}
+		j := i
+		for j < len(line) && line[j] == '`' {
+			j++
+		}
+		delim := line[i:j]
+		closeIdx := strings.Index(line[j:], delim)
+		if closeIdx < 0 {
+			b.WriteString(delim)
+			i = j
+			continue
+		}
+		i = j + closeIdx + len(delim)
+	}
+	return b.String()
+}
 
 // extractMarkdownTargets returns (allTargets, renderedTargets) outside fenced
 // code blocks. allTargets includes every inline link/image, autolink, reference
@@ -756,7 +830,8 @@ func extractMarkdownTargets(content string) ([]string, []string) {
 		if inFence || defLines[i] {
 			continue
 		}
-		for _, m := range inlineLinkRE.FindAllStringSubmatch(line, -1) {
+		cleanedLine := stripInlineCodeSpans(line)
+		for _, m := range inlineLinkRE.FindAllStringSubmatch(cleanedLine, -1) {
 			url := m[1]
 			if url == "" {
 				url = m[2]
@@ -764,11 +839,11 @@ func extractMarkdownTargets(content string) ([]string, []string) {
 			allTargets = append(allTargets, url)
 			renderedTargets = append(renderedTargets, url)
 		}
-		for _, m := range autolinkRE.FindAllStringSubmatch(line, -1) {
+		for _, m := range autolinkRE.FindAllStringSubmatch(cleanedLine, -1) {
 			allTargets = append(allTargets, m[1])
 			renderedTargets = append(renderedTargets, m[1])
 		}
-		for _, m := range refLinkUsageRE.FindAllStringSubmatch(line, -1) {
+		for _, m := range refLinkUsageRE.FindAllStringSubmatch(cleanedLine, -1) {
 			label := strings.ToLower(strings.TrimSpace(m[2]))
 			if label == "" {
 				label = strings.ToLower(strings.TrimSpace(m[1]))
@@ -779,7 +854,7 @@ func extractMarkdownTargets(content string) ([]string, []string) {
 			}
 		}
 		// Shortcut reference links: `[label]` not followed by `(` or `[`.
-		stripped := inlineLinkRE.ReplaceAllString(line, "")
+		stripped := inlineLinkRE.ReplaceAllString(cleanedLine, "")
 		stripped = refLinkUsageRE.ReplaceAllString(stripped, "")
 		for _, m := range shortcutRefRE.FindAllStringSubmatch(stripped, -1) {
 			label := strings.ToLower(strings.TrimSpace(m[1]))

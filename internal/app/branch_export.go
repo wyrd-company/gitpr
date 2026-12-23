@@ -2,6 +2,7 @@ package app
 
 import (
 	"fmt"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -22,11 +23,11 @@ func NewReadOnlyService(root string) (*Service, error) {
 // ExportMarkdown renders a PR review record and its metadata history as
 // human-readable Markdown without local machine paths.
 func (s *Service) ExportMarkdown(id string) (string, error) {
-	pr, _, err := s.store.LoadPR(id)
+	pr, metaVersion, err := s.store.LoadPR(id)
 	if err != nil {
 		return "", err
 	}
-	history, err := s.store.LoadPRHistory(pr.ID)
+	history, err := s.store.LoadPRHistoryAt(metaVersion)
 	if err != nil {
 		return "", err
 	}
@@ -153,7 +154,8 @@ func FormatRecordMarkdown(pr model.PR2, history []store.RecordRevision) string {
 			}
 			fmt.Fprintf(&b, "\n### Thread `%s` (%s)\n\n", thread.ID, qualifiers)
 			if thread.Kind == model.ThreadAnchored && thread.Anchor != nil {
-				fmt.Fprintf(&b, "- **Anchor:** `%s` (%s, %s)\n", thread.Anchor.File, formatDiffSide(thread.Anchor.Side), formatLineRange(thread.Anchor.LineStart, thread.Anchor.LineEnd))
+				anchorFile := sanitizeAnchorFile(thread.Anchor.File, pr.SourceWorktreePath, pr.RepositoryRoot)
+				fmt.Fprintf(&b, "- **Anchor:** `%s` (%s, %s)\n", anchorFile, formatDiffSide(thread.Anchor.Side), formatLineRange(thread.Anchor.LineStart, thread.Anchor.LineEnd))
 				fmt.Fprintf(&b, "- **Anchor heads:** source `%s`, base `%s`\n", thread.Anchor.SourceHeadSHA, thread.Anchor.BaseHeadSHA)
 			}
 			if tr, ok := transitions[thread.ID]; ok && tr.Status == thread.Status && !tr.Timestamp.IsZero() {
@@ -259,7 +261,8 @@ func extractHistory(tip model.PR2, revisions []store.RecordRevision) (map[string
 				}
 				loc := ""
 				if th.Kind == model.ThreadAnchored && th.Anchor != nil {
-					loc = fmt.Sprintf(" on `%s` (%s)", th.Anchor.File, formatLineRange(th.Anchor.LineStart, th.Anchor.LineEnd))
+					anchorFile := sanitizeAnchorFile(th.Anchor.File, curr.SourceWorktreePath, curr.RepositoryRoot)
+					loc = fmt.Sprintf(" on `%s` (%s)", anchorFile, formatLineRange(th.Anchor.LineStart, th.Anchor.LineEnd))
 				}
 				entries = append(entries, historyEntry{
 					Timestamp: commentTime,
@@ -291,6 +294,16 @@ func extractHistory(tip model.PR2, revisions []store.RecordRevision) (map[string
 				entries = append(entries, historyEntry{
 					Timestamp: ts,
 					Summary:   fmt.Sprintf("%s thread `%s`", verb, th.ID),
+				})
+			}
+			if th.Outdated != old.Outdated {
+				summary := fmt.Sprintf("Remapped thread `%s` (no longer outdated)", th.ID)
+				if th.Outdated {
+					summary = fmt.Sprintf("Marked thread `%s` outdated", th.ID)
+				}
+				entries = append(entries, historyEntry{
+					Timestamp: ts,
+					Summary:   summary,
 				})
 			}
 		}
@@ -372,7 +385,84 @@ func sanitizeHeadingText(s string) string {
 
 func normalizeMarkdownBody(s string) string {
 	s = strings.ReplaceAll(s, "\r\n", "\n")
-	return strings.TrimRight(s, "\n")
+	s = strings.TrimRight(s, "\n")
+	return closeUnclosedFence(s)
+}
+
+// closeUnclosedFence closes any unclosed CommonMark fenced code block so
+// user-authored descriptions or comments cannot absorb subsequent sections.
+func closeUnclosedFence(body string) string {
+	var openChar byte
+	openLen := 0
+	for _, line := range strings.Split(body, "\n") {
+		trimmed := strings.TrimLeft(line, " ")
+		leadingSpaces := len(line) - len(trimmed)
+		if leadingSpaces > 3 || len(trimmed) < 3 {
+			continue
+		}
+		ch := trimmed[0]
+		if ch != '`' && ch != '~' {
+			continue
+		}
+		count := 0
+		for count < len(trimmed) && trimmed[count] == ch {
+			count++
+		}
+		if count < 3 {
+			continue
+		}
+		rest := strings.TrimSpace(trimmed[count:])
+		if openLen == 0 {
+			if ch == '`' && strings.ContainsRune(rest, '`') {
+				continue
+			}
+			openChar = ch
+			openLen = count
+		} else if ch == openChar && count >= openLen && rest == "" {
+			openChar = 0
+			openLen = 0
+		}
+	}
+	if openLen > 0 {
+		return body + "\n" + strings.Repeat(string(openChar), openLen)
+	}
+	return body
+}
+
+// sanitizeAnchorFile converts absolute anchor paths under recorded roots to
+// repository-relative paths and redacts any other absolute local path.
+func sanitizeAnchorFile(file, worktreePath, repoRoot string) string {
+	file = strings.TrimSpace(file)
+	if !isAbsoluteLocalPath(file) {
+		return file
+	}
+	cleanFile := filepath.Clean(file)
+	for _, root := range []string{worktreePath, repoRoot} {
+		root = strings.TrimSpace(root)
+		if root == "" {
+			continue
+		}
+		cleanRoot := filepath.Clean(root)
+		if rel, err := filepath.Rel(cleanRoot, cleanFile); err == nil && rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			return filepath.ToSlash(rel)
+		}
+	}
+	base := filepath.Base(cleanFile)
+	if base == "" || base == "." || base == string(filepath.Separator) {
+		return "<redacted-path>"
+	}
+	return "<redacted-path>/" + base
+}
+
+func isAbsoluteLocalPath(p string) bool {
+	if filepath.IsAbs(p) || strings.HasPrefix(p, "/") || strings.HasPrefix(p, `\`) {
+		return true
+	}
+	// Windows drive-letter paths such as C:\foo or C:/foo.
+	if len(p) >= 3 && ((p[0] >= 'A' && p[0] <= 'Z') || (p[0] >= 'a' && p[0] <= 'z')) && p[1] == ':' && (p[2] == '\\' || p[2] == '/') {
+		return true
+	}
+	return false
 }
 
 func shortSHA(sha string) string {

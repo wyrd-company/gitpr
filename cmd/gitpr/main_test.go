@@ -724,5 +724,20 @@ func TestExportCommandWritesMarkdownForRemoteFetchedRecord(t *testing.T) {
 				t.Errorf("export stdout missing %q:\n%s", want, out)
 			}
 		}
+
+		// Verify export propagates stdout write errors.
+		cmd := newRootCmd()
+		cmd.SetOut(failingWriter{})
+		cmd.SetErr(&bytes.Buffer{})
+		cmd.SetArgs([]string{"export", id[:12]})
+		if err := cmd.Execute(); err == nil || !strings.Contains(err.Error(), "disk full") {
+			t.Fatalf("export with failing writer error = %v, want write error", err)
+		}
 	})
+}
+
+type failingWriter struct{}
+
+func (failingWriter) Write([]byte) (int, error) {
+	return 0, fmt.Errorf("disk full")
 }

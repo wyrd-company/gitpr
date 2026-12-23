@@ -348,6 +348,136 @@ func TestExportMarkdownFromRemoteFetchedRefsWithoutSourceWorktree(t *testing.T) 
 	if bareMD != md {
 		t.Fatalf("bare repo export differed from clone export:\n--- bare ---\n%s\n--- clone ---\n%s", bareMD, md)
 	}
+
+	// Verify LoadPRHistoryAt pins history to the exact commit SHA even after later writes advance the ref.
+	_, snapMeta, err := svc.store.LoadPR(pr.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := svc.SetThreadStatus(pr.ID, threadID, model.ThreadOpen); err != nil {
+		t.Fatal(err)
+	}
+	snapHistory, err := svc.store.LoadPRHistoryAt(snapMeta)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(snapHistory) == 0 {
+		t.Fatal("empty snapshot history")
+	}
+	lastSnap := snapHistory[len(snapHistory)-1].PR
+	if lastSnap.Threads[0].Status != model.ThreadResolved {
+		t.Fatalf("LoadPRHistoryAt saw later ref state %q, want resolved", lastSnap.Threads[0].Status)
+	}
+}
+
+func TestFormatRecordMarkdownSanitizesAbsoluteAnchorsClosesFencesAndTracksOutdated(t *testing.T) {
+	t0 := time.Date(2026, 12, 3, 9, 0, 0, 0, time.UTC)
+	t1 := t0.Add(time.Minute)
+	t2 := t0.Add(2 * time.Minute)
+	t3 := t0.Add(3 * time.Minute)
+
+	const (
+		wtPath   = "/tmp/worktree-secret/feature"
+		repoRoot = "/tmp/worktree-secret/repo"
+		headA    = "1111111111111111111111111111111111111111"
+		baseA    = "2222222222222222222222222222222222222222"
+	)
+
+	rev1 := model.PR2{
+		Schema:             2,
+		ID:                 "01JEXPORTEDGE0000000000001",
+		Title:              "Fence and path safety",
+		SourceBranch:       "fix/safety",
+		SourceWorktreePath: wtPath,
+		BaseBranch:         "main",
+		RepositoryRoot:     repoRoot,
+		Description:        "Example snippet:\n```go\nfunc broken() {}\n",
+		State:              model.PRStateOpen,
+		CreatedAt:          t0,
+		UpdatedAt:          t0,
+	}
+
+	thInTree := model.Thread{
+		ID:     "01THINTREE0000000000000001",
+		Kind:   model.ThreadAnchored,
+		Status: model.ThreadOpen,
+		Anchor: &model.ThreadAnchor{
+			SourceHeadSHA: headA,
+			BaseHeadSHA:   baseA,
+			File:          wtPath + "/internal/notes.txt",
+			Side:          model.DiffSideSource,
+			LineStart:     2,
+			LineEnd:       2,
+		},
+		Comments: []model.ThreadComment{{
+			Body:          "Unclosed comment fence:\n~~~sh\necho hi",
+			Timestamp:     t1,
+			SourceHeadSHA: headA,
+			BaseHeadSHA:   baseA,
+		}},
+	}
+	thOutTree := model.Thread{
+		ID:     "01THOUTTREE000000000000002",
+		Kind:   model.ThreadAnchored,
+		Status: model.ThreadOpen,
+		Anchor: &model.ThreadAnchor{
+			SourceHeadSHA: headA,
+			BaseHeadSHA:   baseA,
+			File:          "/Users/bob/private/outside.txt",
+			Side:          model.DiffSideBase,
+			LineStart:     5,
+			LineEnd:       5,
+		},
+		Comments: []model.ThreadComment{{
+			Body:          "Check outside path.",
+			Timestamp:     t1,
+			SourceHeadSHA: headA,
+			BaseHeadSHA:   baseA,
+		}},
+	}
+
+	rev2 := rev1
+	rev2.Threads = []model.Thread{thInTree, thOutTree}
+	rev2.UpdatedAt = t1
+
+	thOutdated := thInTree
+	thOutdated.Outdated = true
+	rev3 := rev2
+	rev3.Threads = []model.Thread{thOutdated, thOutTree}
+	rev3.UpdatedAt = t2
+
+	thRemapped := thOutdated
+	thRemapped.Outdated = false
+	rev4 := rev3
+	rev4.Threads = []model.Thread{thRemapped, thOutTree}
+	rev4.UpdatedAt = t3
+
+	md := FormatRecordMarkdown(rev4, []store.RecordRevision{
+		{Timestamp: t0, PR: rev1},
+		{Timestamp: t1, PR: rev2},
+		{Timestamp: t2, PR: rev3},
+		{Timestamp: t3, PR: rev4},
+	})
+
+	for _, forbidden := range []string{wtPath, repoRoot, "/Users/bob/private"} {
+		if strings.Contains(md, forbidden) {
+			t.Errorf("export leaked local path %q:\n%s", forbidden, md)
+		}
+	}
+	for _, want := range []string{
+		"```go\nfunc broken() {}\n```\n\n## Review Events",
+		"~~~sh\necho hi\n~~~\n\n### Thread `01THOUTTREE000000000000002`",
+		"- **Anchor:** `internal/notes.txt` (`source` (new), line 2)",
+		"- **Anchor:** `<redacted-path>/outside.txt` (`base` (old), line 5)",
+		"Opened `anchored` thread `01THINTREE0000000000000001` on `internal/notes.txt` (line 2)",
+		"Opened `anchored` thread `01THOUTTREE000000000000002` on `<redacted-path>/outside.txt` (line 5)",
+		"Marked thread `01THINTREE0000000000000001` outdated",
+		"Remapped thread `01THINTREE0000000000000001` (no longer outdated)",
+	} {
+		if !strings.Contains(md, want) {
+			t.Errorf("export missing %q:\n%s", want, md)
+		}
+	}
 }
 
 func runExportGit(t *testing.T, dir string, args ...string) string {
