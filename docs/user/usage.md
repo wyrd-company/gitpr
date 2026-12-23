@@ -1,117 +1,79 @@
 ---
 product: gitpr
-title: Usage
+title: Review a worktree branch
 order: 3
 ---
 
-## Review flow
+This guide covers day-to-day review tasks in `gitpr`: creating and editing pull requests, inspecting live diffs and compact summaries, managing comment threads, recording verdicts, merging, closing and using the terminal UI. For a guided first run, follow [Getting started](getting-started.md); for why the review model works this way, read [Overview](overview.md); for every flag and refusal rule, see [Command reference](reference.md).
 
-Create a PR for the current worktree branch, review its live basis, and use the
-exact reported pair for a verdict:
+![Terminal recording showing gitpr creating a pull request, browsing the TUI and diff view, running review, commenting, approving and merging into main.](assets/demo.gif)
 
-```bash
-gitpr create --title "Improve validation"
-gitpr list
-gitpr review <pr-id>
-gitpr comment <pr-id> --file internal/example.go --line-start 20 \
-  --text "Handle the empty value here."
-gitpr approve <pr-id> --basis <source-head>:<base-head>
-gitpr merge <pr-id>
+The recording walks through creating a pull request in a feature worktree, browsing it in `gitpr tui`, inspecting its live review report, commenting on a line, approving the exact source and base heads and merging the branch into `main`.
+
+## Create a pull request
+
+Run `gitpr create` inside the source worktree (or pass `--worktree <path>`):
+
+```sh
+gitpr create --title "Improve validation" --description "Adds boundary checks"
 ```
 
-For a compact state check, use:
+Pass `--base <branch>` when targeting a branch other than the repository default (for example, an epic branch):
 
-```bash
-gitpr review <pr-id> --summary
+```sh
+gitpr create --base epic/current --title "Improve validation"
 ```
 
-This keeps the live heads, containment, latest verdict, and projected thread
-state. It omits patch and comment bodies. With a prior verdict, it reports
-fixed interdiff file counts from blob IDs and modes. Each compared diff
-represents renames as deletions and additions. Use the default review command to inspect code changes.
+If automatic base detection names a local branch that does not exist, `gitpr create` refuses without writing anything; retry with `--base <branch>`. See [Overview](overview.md#base-selection) for the detection order.
 
-## Base selection
+## Pass multiline or shell-sensitive descriptions
 
-`gitpr create --base <branch>` selects the base explicitly. Without `--base`,
-create uses the saved repository default, then `refs/remotes/origin/HEAD`, then
-local `main` or `master`. Remote branch names retain their full path, such as
-`epic/current`. Create does not infer the branch from which a worktree branched.
+Use `--description-file <path>` (or `-` for standard input) whenever a description includes backticks, `$()`, mixed quotes or multiple lines. It reads bytes verbatim without shell expansion or trimming and is mutually exclusive with `--description`:
 
-A detected base must be a local branch. If the saved default was deleted, or
-origin’s default has no corresponding local branch, create fails with the
-detected name and `--base` guidance before writing configuration or a PR record.
-It does not silently select another base. Retry with an existing base:
-
-```bash
-gitpr create --base main --title "Improve validation"
-```
-
-A successful create saves the selected base as the repository default. For epic
-child branches, pass the intended epic branch with `--base`.
-
-## Descriptions
-
-`--description` passes its value through the invoking shell, so backticks,
-`$()`, and mixed quoting in a multiline body can be consumed or mangled by the
-shell before gitpr sees them. Use `--description-file <path>` (or `-` for
-standard input) instead; it is read verbatim, byte-for-byte, with no shell
-interpretation or trimming, and is mutually exclusive with `--description`:
-
-```bash
+```sh
 gitpr create --title "Improve validation" --description-file description.txt
+cat description.txt | gitpr create --title "Improve validation" --description-file -
 ```
 
-To correct title or description on an open PR without creating a second
-record — for example after a shell-mangled description — use `gitpr edit`.
-It refuses closed or merged PRs without writing, and never changes anything
-but the fields given:
+Update the title or description on an open PR with `gitpr edit`:
 
-```bash
+```sh
+gitpr edit <pr-id> --title "Corrected title"
 gitpr edit <pr-id> --description-file description.txt
 ```
 
-Approve records an accepted event and does not merge. Merge reads the latest
-event and refuses rejected verdicts, head drift, deleted source branches,
-divergent histories, and equal source/base heads. Reject records a rejected
-event for the reviewed pair:
+## Review changes and check summaries
 
-```bash
-gitpr reject <pr-id> --basis <source-head>:<base-head>
+Inspect the live basis, diff, containment, latest event, interdiff and remapped threads:
+
+```sh
+gitpr review <pr-id>
 ```
 
-Comments can be anchored, PR-level, or replies:
+Check live heads, containment, latest verdict, thread statuses and fixed interdiff file counts without diff patches or comment bodies:
 
-```bash
+```sh
+gitpr review <pr-id> --summary
+```
+
+Neither mode writes to the repository.
+
+## Add, reply to and resolve comments
+
+Create an anchored thread, a PR-level thread or a reply, and toggle resolution:
+
+```sh
+gitpr comment <pr-id> --file internal/example.go --line-start 20 --line-end 24 --side new --text "Handle the empty value here."
 gitpr comment <pr-id> --pr-level --text "Ready for another review."
 gitpr comment <pr-id> --thread <thread-id> --text "Addressed."
 gitpr resolve <pr-id> <thread-id>
 gitpr reopen <pr-id> <thread-id>
+gitpr comments <pr-id>
 ```
 
-Comments are allowed while a PR is open, merged, or closed. A post-closure
-comment is marked in the record.
+Use `--text-file <path>` or `--text-file -` for multiline comments or text containing backticks, `$()` or mixed quotes:
 
-End work without merging through gitpr:
-
-```bash
-gitpr close <pr-id> --reason abandoned
-gitpr close <pr-id> --reason superseded --superseded-by <replacement-id>
-gitpr close <pr-id> --reason integrated --destination main \
-  --commit <landed-commit-sha>
-```
-
-Records remain retained after merge or closure. `gitpr delete <id>` previews the
-destructive operation; `--force` performs it and may make pinned commits
-collectable.
-
-Use `--text-file <path>` for multiline comments or text with backticks, `$()`,
-or mixed quotes. Use `--text-file -` to read standard input. Both preserve the
-body byte-for-byte, including leading and trailing whitespace. The path must
-be nonblank; the body must contain non-whitespace text. `--text-file` and
-`--text` are mutually exclusive. These inputs work for anchored comments,
-PR-level comments, and replies:
-
-```bash
+```sh
 gitpr comment <pr-id> --pr-level --text-file comment.txt
 gitpr comment <pr-id> --thread <thread-id> --text-file - <<'COMMENT'
 Keep `value` and $(expression) literal.
@@ -120,37 +82,62 @@ Keep `value` and $(expression) literal.
 COMMENT
 ```
 
-The CLI accepts a full ULID or a unique prefix. `show` and `comments` open a
-picker without an ID. The TUI lists records and provides a read-only detail
-view. Press `d` in detail to read the live review report: per-file hunks with
-old/new line numbers, source/base heads, merge base, and existing threads with
-anchors, comments, resolution status, and outdated state. Use `j`/`k` or arrow
-keys to scroll, `PgUp`/`PgDn` to page, `g`/`G` for start/end, and `R` to refresh.
-`Esc` returns to detail, then to the list. Actions use the CLI review and basis
-flow; the diff does not write verdicts, merges, or comments.
+Pass `--basis <source-head>:<base-head>` (or `--source-head` and `--base-head`) to anchor against explicit commits instead of live heads. Comments remain legal after merge or closure and carry a post-closure marker.
 
-If a branch is missing, the diff reports it instead of showing an empty change.
-Live hunks and remapped threads are unavailable in that state; detail still
-shows the stored thread counts. A load or refresh error appears in the current
-screen; a failed refresh retains the last successfully loaded report and its
-basis. Only the latest requested report can update the view. Returning with
-`Esc` discards pending responses, so a late refresh does not reopen the diff.
+## Approve, reject and merge
 
-The terminal UI and PR picker adapt to the terminal background and honour
-`NO_COLOR` and the terminal colour capability. Terminals without background
-query support can supply `COLORFGBG` (for example, `15;0` for dark or `0;15`
-for light). Quit or cancel restores the terminal screen.
+Record a verdict using the exact 40-character commit IDs printed by `gitpr review`:
+
+```sh
+gitpr approve <pr-id> --basis <source-head>:<base-head>
+gitpr reject <pr-id> --basis <source-head>:<base-head>
+```
+
+Merge once the latest event is accepted, both live heads still match and history is a strict fast-forward:
+
+```sh
+gitpr merge <pr-id>
+gitpr merge <pr-id> --cleanup
+```
+
+`--cleanup` removes the recorded source worktree and source branch after the merge succeeds. If a post-merge base-worktree refresh or cleanup fails, `gitpr` exits `1` and prints a repair command while keeping the completed merge.
+
+## Close or delete a record
+
+Close an open PR without modifying branches or worktrees:
+
+```sh
+gitpr close <pr-id> --reason abandoned --note "Not proceeding"
+gitpr close <pr-id> --reason superseded --superseded-by <replacement-id>
+gitpr close <pr-id> --reason integrated --destination main --commit <landed-commit-sha>
+```
+
+Preview and permanently remove a record and its pinned refs only when you no longer need retention:
+
+```sh
+gitpr delete <pr-id>
+gitpr delete <pr-id> --force
+```
+
+To review changes against an immutable tag instead of a branch, follow [Review against an immutable tag](review-against-a-tag.md). To produce a standalone Markdown document from a review record, follow [Export a review record as Markdown](export-review-record.md).
+
+## Browse records in the TUI
+
+Launch the read-only terminal interface:
+
+```sh
+gitpr tui
+```
+
+Use `j`/`k` to move, `Enter` to open detail, `a` to toggle between open and all records, `d` to load the live diff and remapped threads, `PgUp`/`PgDn` and `g`/`G` to navigate the diff, `R` to refresh, `Esc` to go back and `q` to quit. `gitpr show` and `gitpr comments` open an interactive picker when invoked without a PR ID.
+
+The TUI and picker adapt to the terminal background and honour `NO_COLOR`. On terminals without background queries, set `COLORFGBG` (for example `15;0` for dark or `0;15` for light).
 
 ## Legacy records
 
-A record without a `schema` field is a legacy snapshot from the prior model.
-gitpr does not read, list, mutate, merge, export, or delete one: every command
-that takes its ID refuses and carries the commands below, and `gitpr list` skips
-it with a count.
+A record without a `schema` field is a legacy snapshot from the prior model. gitpr does not read, list, mutate, merge, export or delete one: every command that takes its ID refuses and carries the commands below, and `gitpr list` skips it with a count.
 
-There is no migration. Recreate in-flight work with `gitpr create` and remove
-the old record by hand. A legacy record is self-describing YAML behind plain
-Git refs, so no tool is needed to retrieve it.
+There is no migration. Recreate in-flight work with `gitpr create` and remove the old record by hand. A legacy record is self-describing YAML behind plain Git refs, so no tool is needed to retrieve it.
 
 List the legacy records in a repository:
 
@@ -168,8 +155,7 @@ git log --patch refs/gitpr/pr/<id>/meta
 git show refs/gitpr/pr/<id>/meta:pr.yaml > <id>.pr.yaml
 ```
 
-Remove every ref belonging to one record. The first pattern is a
-prefix, not a glob, so it also reaches nested event and anchor pins:
+Remove every ref belonging to one record. The first pattern is a prefix, not a glob, so it also reaches nested event and anchor pins:
 
 ```bash
 git for-each-ref --format='%(refname)' \
@@ -177,35 +163,4 @@ git for-each-ref --format='%(refname)' \
   while read -r ref; do git update-ref -d "$ref"; done
 ```
 
-Removal is irreversible, and the commits the record pinned become collectable
-by Git.
-
-## Review against an immutable tag
-
-```bash
-gitpr create --title "Release review" --base refs/tags/1.2.3
-gitpr review <id>
-gitpr approve <id> --basis <source-head>:<base-head>
-gitpr close <id> --reason integrated --destination <branch> --commit <sha>
-```
-
-Lightweight and annotated tags are supported when they peel to a commit.
-Use `refs/tags/<name>` to choose a tag when a branch has the same name;
-unqualified names prefer branches. A tag review does not set the default branch.
-The review output includes `base_tag.ref`, `base_tag.object_sha`, and
-`base_tag.commit_sha`; `basis.base_head_sha` is the peeled commit.
-
-Approve and reject require the original tag ref and object to remain unchanged.
-Replacing an annotation counts as drift even if the commit stays the same.
-Deletion or drift refuses the verdict without changing review refs. Create a
-new PR to review the replacement tag. Original objects remain pinned until
-record deletion. Explicit-basis comments, metadata edits, and closure remain
-available after tag loss; live-basis review and comments report the missing or
-changed tag.
-
-`gitpr merge` refuses a tag base, including with `--cleanup`. Tags are never
-integration destinations. Close as `integrated` to record external integration
-or verification, with a destination branch and resulting commits or patch IDs.
-Closure records evidence; it does not perform or prove external integration,
-move refs, or remove worktrees. An accepted event records approval separately.
-You can also close as abandoned or superseded.
+Removal is irreversible, and the commits the record pinned become collectable by Git.

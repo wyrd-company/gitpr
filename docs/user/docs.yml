@@ -13,8 +13,7 @@ products:
     docs-version: 0.1.3
     tagline: Review worktree branches as local pull requests.
     blurb: >-
-      A local Go CLI and TUI that turns worktree branches into lightweight pull
-      requests against your local default branch — no server, no remote, no forge.
+      A local Go CLI and TUI that turns worktree branches into lightweight pull requests against your local default branch — no server, no remote, no forge.
     status: stable
     category: Git & Review
     order: 1
@@ -24,6 +23,7 @@ products:
       - Each approve or reject appends an immutable review event for one exact source and base head pair.
       - Merge needs an accepted latest event, both heads unchanged and a strict fast-forward.
       - Comment threads anchor to file ranges, follow unchanged content and stay readable after the PR closes.
+      - Export any review record and its full history as readable Markdown without local machine paths.
     media:
       - src: assets/demo.gif
         caption: Creating, reviewing, commenting on, approving and merging a pull request in a local repository.
@@ -38,3 +38,14 @@ products:
             os: [macos, linux]
             default: true
             command: brew install wyrd-company/tools/gitpr
+    nav:
+      - section: Users
+        groups:
+          - group: Tutorials
+            pages: [getting-started]
+          - group: How-to guides
+            pages: [install, usage, export-review-record, review-against-a-tag]
+          - group: Explanation
+            pages: [overview]
+          - group: References
+            pages: [reference]
