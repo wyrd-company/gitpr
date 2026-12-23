@@ -2,7 +2,7 @@ package app
 
 import (
 	"fmt"
-	"path/filepath"
+	"path"
 	"strings"
 	"time"
 
@@ -391,13 +391,20 @@ func normalizeMarkdownBody(s string) string {
 
 // closeUnclosedFence closes any unclosed CommonMark fenced code block so
 // user-authored descriptions or comments cannot absorb subsequent sections.
+// Container prefixes (blockquotes and list markers) are stripped before
+// matching opening/closing fences so valid fenced blocks inside lists stay intact.
 func closeUnclosedFence(body string) string {
 	var openChar byte
 	openLen := 0
 	for _, line := range strings.Split(body, "\n") {
-		trimmed := strings.TrimLeft(line, " ")
-		leadingSpaces := len(line) - len(trimmed)
-		if leadingSpaces > 3 || len(trimmed) < 3 {
+		content := stripBlockContainerPrefixes(line)
+		trimmed := strings.TrimLeft(content, " \t")
+		if len(trimmed) < 3 {
+			continue
+		}
+		// Outside an open fence, ignore deeply indented top-level lines (4+ spaces)
+		// that had no container prefix, since CommonMark parses them as indented code.
+		if openLen == 0 && content == line && countLeadingSpaces(line) > 3 {
 			continue
 		}
 		ch := trimmed[0]
@@ -429,33 +436,85 @@ func closeUnclosedFence(body string) string {
 	return body
 }
 
+func countLeadingSpaces(s string) int {
+	n := 0
+	for n < len(s) && s[n] == ' ' {
+		n++
+	}
+	return n
+}
+
+// stripBlockContainerPrefixes strips leading blockquote (`>`) and list item
+// (`- `, `* `, `+ `, `1. `, `1) `) markers so fenced code blocks nested in
+// lists or quotes are matched symmetrically for both opening and closing lines.
+func stripBlockContainerPrefixes(line string) string {
+	s := line
+	for {
+		trimmed := strings.TrimLeft(s, " ")
+		if strings.HasPrefix(trimmed, ">") {
+			s = strings.TrimPrefix(trimmed[1:], " ")
+			continue
+		}
+		if len(trimmed) >= 2 && (trimmed[0] == '-' || trimmed[0] == '*' || trimmed[0] == '+') && (trimmed[1] == ' ' || trimmed[1] == '\t') {
+			s = trimmed[2:]
+			continue
+		}
+		// Ordered list marker: 1-9 digits followed by '.' or ')' and space/tab.
+		digits := 0
+		for digits < len(trimmed) && digits < 9 && trimmed[digits] >= '0' && trimmed[digits] <= '9' {
+			digits++
+		}
+		if digits > 0 && digits+1 < len(trimmed) && (trimmed[digits] == '.' || trimmed[digits] == ')') && (trimmed[digits+1] == ' ' || trimmed[digits+1] == '\t') {
+			s = trimmed[digits+2:]
+			continue
+		}
+		break
+	}
+	return s
+}
+
 // sanitizeAnchorFile converts absolute anchor paths under recorded roots to
-// repository-relative paths and redacts any other absolute local path.
+// repository-relative paths and redacts any other absolute local path
+// (including Unix, Windows drive, and UNC paths on any host OS).
 func sanitizeAnchorFile(file, worktreePath, repoRoot string) string {
 	file = strings.TrimSpace(file)
 	if !isAbsoluteLocalPath(file) {
 		return file
 	}
-	cleanFile := filepath.Clean(file)
+	normFile := normalizeSlashPath(file)
 	for _, root := range []string{worktreePath, repoRoot} {
 		root = strings.TrimSpace(root)
 		if root == "" {
 			continue
 		}
-		cleanRoot := filepath.Clean(root)
-		if rel, err := filepath.Rel(cleanRoot, cleanFile); err == nil && rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-			return filepath.ToSlash(rel)
+		normRoot := strings.TrimRight(normalizeSlashPath(root), "/")
+		if normRoot != "" && strings.HasPrefix(normFile, normRoot+"/") {
+			rel := strings.TrimPrefix(normFile, normRoot+"/")
+			if rel != "" && rel != "." && rel != ".." && !strings.HasPrefix(rel, "../") {
+				return rel
+			}
 		}
 	}
-	base := filepath.Base(cleanFile)
-	if base == "" || base == "." || base == string(filepath.Separator) {
+	base := path.Base(normFile)
+	if base == "" || base == "." || base == "/" {
 		return "<redacted-path>"
 	}
 	return "<redacted-path>/" + base
 }
 
+func normalizeSlashPath(p string) string {
+	s := strings.ReplaceAll(p, `\`, "/")
+	// Keep Windows drive prefix (e.g. "C:") intact while cleaning the rest.
+	if len(s) >= 2 && ((s[0] >= 'A' && s[0] <= 'Z') || (s[0] >= 'a' && s[0] <= 'z')) && s[1] == ':' {
+		drive := strings.ToUpper(s[:2])
+		rest := path.Clean("/" + strings.TrimPrefix(s[2:], "/"))
+		return drive + rest
+	}
+	return path.Clean(s)
+}
+
 func isAbsoluteLocalPath(p string) bool {
-	if filepath.IsAbs(p) || strings.HasPrefix(p, "/") || strings.HasPrefix(p, `\`) {
+	if strings.HasPrefix(p, "/") || strings.HasPrefix(p, `\`) {
 		return true
 	}
 	// Windows drive-letter paths such as C:\foo or C:/foo.
