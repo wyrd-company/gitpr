@@ -271,6 +271,12 @@ func newListCmd() *cobra.Command {
 			}
 			if all {
 				for _, name := range listAllExclusiveFlags {
+					if name == "reason" {
+						if reason != "" {
+							return errors.New("--all cannot be combined with --state, --status, or --reason")
+						}
+						continue
+					}
 					if cmd.Flags().Changed(name) {
 						return errors.New("--all cannot be combined with --state, --status, or --reason")
 					}
