@@ -1,48 +1,42 @@
 ---
 product: gitpr
 title: Overview
-order: 1
+order: 7
 ---
 
-gitpr reviews worktree branches inside a local Git repository. Pull request
-metadata, review-event commit pins, thread-anchor pins, and state indexes live
-under `refs/gitpr/`, so linked worktrees and clones share the same records
-without a server or working-tree data directory.
+`gitpr` reviews worktree branches inside a local Git repository. Pull request metadata, review-event commit pins, thread-anchor pins and state indexes live under `refs/gitpr/`, so every linked worktree and clone shares the same records without a server or working-tree state directory.
 
-![gitpr local review demo](assets/demo.gif)
+![Terminal recording showing gitpr creating a pull request, inspecting it in the TUI, reviewing, commenting, approving and merging into main.](assets/demo.gif)
 
-## Review model
+## Branch-based review model
 
-A pull request binds a source branch to a branch or immutable tag base. Branch
-bases follow live heads; tag bases preserve the full ref, tag object, and peeled
-commit. The record stores no diff.
-`review` resolves the live heads and computes the diff when requested.
+A review record binds a source branch to a branch or immutable tag base. Branch bases follow live heads; tag bases preserve the full ref, tag object and peeled commit. The record stores no diff—`gitpr review` resolves the live heads and computes the diff when requested.
 
-Approve and reject append immutable review events. Each event identifies the
-exact source head, base head, merge base, verdict, timestamp, and preceding
-event. Approval is separate from merge: approval records a judgment, while merge
-requires the latest event to be accepted, both live heads to remain equal to the
-reviewed pair, and the reviewed history to be a strict fast-forward.
+Because the record tracks the branch rather than freezing a one-time snapshot, rebases and remediation commits stay inside the same pull request instead of stranding the review behind a new record.
 
-Tag verdicts refuse deletion or drift of the original tag, including a changed
-annotation at the same commit. Merge refuses tag bases. Close as integrated with
-destination and commit evidence after external integration or verification;
-closure never changes a tag.
+## Base selection
 
-Threads attach to a file range in a reviewed head pair or to the PR as a whole.
-Anchored ranges move with unchanged content and remain visible as outdated when
-their content cannot be mapped. Comments remain available after closure and
-record when they were written post-closure.
+When `--base` is omitted on `gitpr create`, detection checks the saved repository default, then `refs/remotes/origin/HEAD` (retaining full branch paths such as `epic/current`), then local `main` or `master`. `gitpr` never infers a base from the commit a worktree branched from, and it refuses rather than guessing if a detected base does not exist locally. Successful creation against a branch saves that branch as the repository default; tag bases leave the default untouched.
 
-An open PR ends as merged or as closed with an integrated, superseded, or
-abandoned reason and structured evidence. Terminal records remain retained until
-an explicit forced deletion.
+## Separate approval and merge
 
-Each record has a ULID. The CLI accepts the full ID or a unique prefix; list
-output and the TUI use shortened IDs.
+Approve and reject append immutable review events. Each event names the exact 40-character source head, base head, merge base, verdict, timestamp and preceding event ID. Approval records a judgment without mutating the base branch, which allows verification-only reviews and avoids collisions with processes holding a lease on the base ref.
+
+Merge is a separate atomic ref transaction requiring three conditions: the latest event is accepted, live source and base heads still equal the reviewed pair, and history is a strict fast-forward. Tag bases refuse merge and end through `integrated`, `superseded` or `abandoned` closure instead.
+
+## Durable comment threads
+
+Threads attach either to a file line range in a head pair or to the pull request as a whole. Anchored line ranges remap across unchanged content as commits arrive and mark themselves outdated when their lines change or disappear. Comments remain legal after merge or closure and carry a post-closure marker so late review responses stay attached to the record.
+
+## Retention and export
+
+Merged and closed records remain retained under `refs/gitpr/` together with their pinned event and anchor commits until an explicit `gitpr delete --force`. Every record uses a ULID (commands accept the full ID or a unique prefix). To share a record outside `gitpr`—for example in a security advisory or issue—run `gitpr export <pr-id>` to render the record and its history as standalone Markdown (see [Export a review record as Markdown](export-review-record.md)).
 
 ## Legacy records
 
-A record without a schema discriminator is a legacy snapshot from the prior
-model. gitpr refuses it and names the documented raw-git commands that read and
-remove it. In-flight work is recreated with `gitpr create`.
+A record without a `schema` field is a legacy snapshot from the prior model. `gitpr` refuses to read, list, mutate, merge, export or delete it, skips it with a count in `gitpr list`, and prints the raw Git commands to inspect and remove it (see [Review a worktree branch](usage.md#legacy-records)).
+
+## Next steps
+
+- Follow [Getting started](getting-started.md) for an end-to-end walkthrough in a disposable repository.
+- Use [Review a worktree branch](usage.md) for everyday commands and [Command reference](reference.md) for every flag and refusal rule.
