@@ -1,0 +1,4 @@
+$schema: https://refinery.systems/ontology/term
+title: Thread
+description: >-
+  A conversation on a review record, either anchored to a file line range in a head pair or attached at the PR level. Threads stay open or resolved, remap across unchanged lines, mark outdated when unmappable and accept comments after closure.

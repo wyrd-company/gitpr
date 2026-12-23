@@ -1,0 +1,4 @@
+$schema: https://refinery.systems/ontology/term
+title: Review basis
+description: >-
+  The exact 40-character source-head and base-head commit pair reported by gitpr review and supplied to approve, reject or explicit-basis comments so every judgment names the commits it inspected.

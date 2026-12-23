@@ -1,0 +1,4 @@
+$schema: https://refinery.systems/ontology/term
+title: Legacy record
+description: >-
+  A pre-schema-2 snapshot record under refs/gitpr/ lacking a schema field. gitpr refuses to read, list, mutate, merge, export or delete it and prints raw Git commands for inspection and removal.
