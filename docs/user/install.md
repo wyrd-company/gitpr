@@ -5,88 +5,75 @@ order: 2
 install: true
 ---
 
-gitpr is a single, dependency-free Go binary. The one-liner above installs it
-from the Wyrd Homebrew tap; the sections below cover every supported install
-method, plus building from source.
+`gitpr` is a single Go binary with no runtime dependencies. Choose one of the install methods below, then verify the binary on your `PATH`.
 
 ## Homebrew
 
-The formula is published to the `wyrd-company/tools` tap. Tap it once, then
-install:
+Install from the `wyrd-company/tools` tap on macOS or Linux:
 
-```bash
+```sh
 brew tap wyrd-company/tools
 brew install gitpr
 ```
 
 Upgrade later with:
 
-```bash
+```sh
 brew upgrade gitpr
 ```
 
-## go install
+## Go install
 
-Requires a Go 1.26+ toolchain. Installs the latest tagged release into
-`$(go env GOPATH)/bin`:
+Requires Go 1.26 or newer. Install the latest tagged release into `$(go env GOPATH)/bin`:
 
-```bash
+```sh
 go install github.com/wyrd-company/gitpr/cmd/gitpr@latest
 ```
 
-Make sure that directory is on your `PATH`. Binaries installed this way report
-`dev` for `gitpr --version`, because the release version is stamped in only by
-the release build.
+Make sure that directory is on your `PATH`. Binaries installed this way report `dev` for `gitpr --version` because release versions are stamped by the release build.
 
 ## Prebuilt release binaries
 
-Each tagged release publishes archives on [GitHub Releases](https://github.com/wyrd-company/gitpr/releases) for macOS, Linux, and Windows on both `amd64` and `arm64`. macOS and Linux ship as `tar.gz`. Windows ships as `zip`.
+Each tagged release publishes archives on [GitHub Releases](https://github.com/wyrd-company/gitpr/releases) for macOS, Linux and Windows on `amd64` and `arm64`. macOS and Linux ship as `tar.gz`; Windows ships as `zip`.
 
-A checksum file accompanies every release. Its name is `SHA256SUMS` for releases from the release chain (0.5.0 and later) and `checksums.txt` for releases up to 0.4.2. Both list `<sha256>  <archive name>` on each line. Update any script that downloads `checksums.txt` from the latest release to request `SHA256SUMS`.
+Every release includes a checksum file named `SHA256SUMS` (releases from 0.5.0 onward) or `checksums.txt` (releases through 0.4.2), listing `<sha256>  <archive name>` on each line.
 
-1. Download the archive matching your OS and architecture.
-2. Extract it and move the `gitpr` binary onto your `PATH`.
-3. To verify the download, run `sha256sum --check --ignore-missing SHA256SUMS` with the release's checksum file in the same directory. Use `checksums.txt` for releases up to 0.4.2.
+1. Download the archive for your OS and architecture alongside `SHA256SUMS`.
+2. Verify the archive checksum:
 
-```bash
+```sh
+sha256sum --check --ignore-missing SHA256SUMS
+```
+
+3. Extract the archive and place `gitpr` on your `PATH`, replacing `<version>`, `<os>` and `<arch>` with the release values:
+
+```sh
 tar -xzf gitpr_<version>_<os>_<arch>.tar.gz
 mv gitpr ~/.local/bin/
 ```
 
 ## Build from source
 
-This repo uses [Task](https://taskfile.dev) for its build. You need:
+Requires Go 1.26 or newer and [Task](https://taskfile.dev). Install [`tagver`](https://github.com/wyrd-company/tagver) as well if you want `task build` to stamp the tagged version instead of `dev`.
 
-- Go 1.26 or newer
-- [Task](https://taskfile.dev)
-- [`tagver`](https://github.com/wyrd-company/tagver) — used to stamp the version
-  into the binary
-
-Clone the repo and build:
-
-```bash
+```sh
 git clone https://github.com/wyrd-company/gitpr.git
 cd gitpr
 task build
 ./bin/gitpr --version
 ```
 
-`task build` compiles `./cmd/gitpr` into the gitignored `./bin` directory,
-embedding the `tagver`-calculated version. Run `./bin/gitpr` from the repo
-directory to use this build.
+To build directly without Task:
 
-To build without Task, run `go build` directly — note the version will report
-`dev` unless you stamp it yourself:
-
-```bash
+```sh
 go build -o ./bin/gitpr ./cmd/gitpr
 ./bin/gitpr --version
 ```
 
 ## Verify
 
-For an installed binary on your `PATH`:
+Check that `gitpr` runs and prints its version:
 
-```bash
+```sh
 gitpr --version
 ```
