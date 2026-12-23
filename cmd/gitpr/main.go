@@ -24,6 +24,21 @@ var version = "dev"
 // requires a matching invocation for every marked command.
 const prIDCommandAnnotation = "gitpr.pr-id"
 
+// requiredFlagAnnotation marks flags whose requirement is enforced in command
+// handlers rather than Cobra's default required-flag check, so generated docs
+// reflect actual CLI requirements without altering error messages.
+const requiredFlagAnnotation = "gitpr.required"
+
+// commandConstraintsAnnotation holds single-source-of-truth validation and
+// refusal rules rendered directly into docs/user/reference.md.
+const commandConstraintsAnnotation = "gitpr.constraints"
+
+const (
+	listStateValues     = "open|merged|closed|all"
+	closureReasonValues = "integrated|superseded|abandoned"
+	commentSideValues   = "old|new"
+)
+
 func main() {
 	rootCmd := newRootCmd()
 	rootCmd.SetOut(os.Stdout)
@@ -73,6 +88,15 @@ func newCreateCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "create",
 		Short: "Create a branch-based PR from a local worktree branch",
+		Annotations: map[string]string{
+			commandConstraintsAnnotation: strings.Join([]string{
+				"Requires `--title`.",
+				"`--description` and `--description-file` are mutually exclusive; `--description-file` rejects blank paths.",
+				"Without `--base`, detection checks the saved repository default, `refs/remotes/origin/HEAD` (retaining full branch paths), then local `main` or `master`, refusing before any write if the detected local branch is missing.",
+				"Unqualified `--base` names prefer branches over tags; `refs/heads/<name>` selects a branch and `refs/tags/<name>` selects a tag.",
+				"Refuses a duplicate open PR for the same source and base pair. Saving a branch base updates the repository default; tag bases leave it unchanged.",
+			}, "\n"),
+		},
 		RunE: func(cmd *cobra.Command, args []string) error {
 			serviceRoot := "."
 			if strings.TrimSpace(worktree) != "" {
@@ -152,10 +176,17 @@ func newEditCmd() *cobra.Command {
 	var descriptionFile string
 
 	cmd := &cobra.Command{
-		Use:         "edit <pr-id>",
-		Annotations: map[string]string{prIDCommandAnnotation: "true"},
-		Short:       "Replace title and/or description on an open branch-based PR",
-		Args:        cobra.ExactArgs(1),
+		Use: "edit <pr-id>",
+		Annotations: map[string]string{
+			prIDCommandAnnotation: "true",
+			commandConstraintsAnnotation: strings.Join([]string{
+				"Requires at least one of `--title`, `--description`, or `--description-file`.",
+				"`--description` and `--description-file` are mutually exclusive; `--description-file` rejects blank paths.",
+				"Refuses closed, merged, or legacy (schema-absent) records without writing.",
+			}, "\n"),
+		},
+		Short: "Replace title and/or description on an open branch-based PR",
+		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if !cmd.Flags().Changed("title") && !cmd.Flags().Changed("description") && !cmd.Flags().Changed("description-file") {
 				return errors.New("edit requires --title, --description, or --description-file")
@@ -203,6 +234,15 @@ func newListCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "list",
 		Short: "List PRs",
+		Annotations: map[string]string{
+			commandConstraintsAnnotation: strings.Join([]string{
+				"`--state` (and deprecated alias `--status`) accepts `" + listStateValues + "`; any other value is refused.",
+				"`--state` and `--status` cannot be used together.",
+				"`--all` cannot be combined with `--state`, `--status`, or `--reason`.",
+				"`--reason` (`" + closureReasonValues + "`) requires closed state (`--state closed` or `--status closed`).",
+				"Unreadable legacy or newer-schema records are skipped with a count.",
+			}, "\n"),
+		},
 		RunE: func(cmd *cobra.Command, args []string) error {
 			svc, err := app.NewService(".")
 			if err != nil {
@@ -257,9 +297,9 @@ func newListCmd() *cobra.Command {
 		},
 	}
 
-	cmd.Flags().StringVar(&state, "state", "open", "Filter by state: open|merged|closed")
-	cmd.Flags().StringVar(&status, "status", "", "Deprecated alias for --state")
-	cmd.Flags().StringVar(&reason, "reason", "", "Filter closed PRs by reason")
+	cmd.Flags().StringVar(&state, "state", "open", "Filter by state: "+listStateValues)
+	cmd.Flags().StringVar(&status, "status", "", "Deprecated alias for --state ("+listStateValues+")")
+	cmd.Flags().StringVar(&reason, "reason", "", "Filter closed PRs by reason: "+closureReasonValues)
 	cmd.Flags().BoolVar(&all, "all", false, "Show records in every state")
 	return cmd
 }
@@ -268,10 +308,16 @@ func newShowCmd() *cobra.Command {
 	var status string
 
 	cmd := &cobra.Command{
-		Use:         "show [pr-id]",
-		Annotations: map[string]string{prIDCommandAnnotation: "true"},
-		Short:       "Show a PR file as YAML",
-		Args:        cobra.MaximumNArgs(1),
+		Use: "show [pr-id]",
+		Annotations: map[string]string{
+			prIDCommandAnnotation: "true",
+			commandConstraintsAnnotation: strings.Join([]string{
+				"Opens an interactive picker filtered by `--status` (`" + listStateValues + "`) when invoked without a PR ID.",
+				"Refuses legacy (schema-absent) records with inline raw-git recovery commands.",
+			}, "\n"),
+		},
+		Short: "Show a PR file as YAML",
+		Args:  cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			svc, err := app.NewService(".")
 			if err != nil {
@@ -342,10 +388,17 @@ func newShowCmd() *cobra.Command {
 func newReviewCmd() *cobra.Command {
 	var summary bool
 	cmd := &cobra.Command{
-		Use:         "review <pr-id>",
-		Annotations: map[string]string{prIDCommandAnnotation: "true"},
-		Short:       "Compute the live review basis for a branch-based PR",
-		Args:        cobra.ExactArgs(1),
+		Use: "review <pr-id>",
+		Annotations: map[string]string{
+			prIDCommandAnnotation: "true",
+			commandConstraintsAnnotation: strings.Join([]string{
+				"Performs no writes.",
+				"`--summary` omits diff patches and comment bodies and reports six fixed `interdiff_summary` file counters when a prior review event exists.",
+				"Refuses drifted or missing tag bases and legacy (schema-absent) records.",
+			}, "\n"),
+		},
+		Short: "Compute the live review basis for a branch-based PR",
+		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			svc, err := app.NewService(".")
 			if err != nil {
@@ -412,10 +465,17 @@ func (f expectedHeadFlags) parse() (*app.ExpectedHeads, error) {
 func newApproveCmd() *cobra.Command {
 	var flags expectedHeadFlags
 	cmd := &cobra.Command{
-		Use:         "approve <pr-id>",
-		Annotations: map[string]string{prIDCommandAnnotation: "true"},
-		Short:       "Record an accepted review event for a branch-based PR",
-		Args:        cobra.ExactArgs(1),
+		Use: "approve <pr-id>",
+		Annotations: map[string]string{
+			prIDCommandAnnotation: "true",
+			commandConstraintsAnnotation: strings.Join([]string{
+				"Requires either `--basis <source-head>:<base-head>` or both `--source-head` and `--base-head` (cannot combine `--basis` with the individual head flags).",
+				"Both head IDs must be full 40-character lowercase hexadecimal commit SHAs.",
+				"Refuses missing branches, live source or base drift, tag loss or drift, terminal (merged or closed) records, and legacy records. Does not merge.",
+			}, "\n"),
+		},
+		Short: "Record an accepted review event for a branch-based PR",
+		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			heads, err := flags.parse()
 			if err != nil {
@@ -444,10 +504,16 @@ func newCommentsCmd() *cobra.Command {
 	var status string
 
 	cmd := &cobra.Command{
-		Use:         "comments [pr-id]",
-		Annotations: map[string]string{prIDCommandAnnotation: "true"},
-		Short:       "Show only comments from a PR",
-		Args:        cobra.MaximumNArgs(1),
+		Use: "comments [pr-id]",
+		Annotations: map[string]string{
+			prIDCommandAnnotation: "true",
+			commandConstraintsAnnotation: strings.Join([]string{
+				"Opens an interactive picker filtered by `--status` (`" + listStateValues + "`) when invoked without a PR ID.",
+				"Refuses legacy (schema-absent) records.",
+			}, "\n"),
+		},
+		Short: "Show only comments from a PR",
+		Args:  cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			svc, err := app.NewService(".")
 			if err != nil {
@@ -533,10 +599,20 @@ func newCommentCmd() *cobra.Command {
 	var headFlags expectedHeadFlags
 
 	cmd := &cobra.Command{
-		Use:         "comment <pr-id>",
-		Annotations: map[string]string{prIDCommandAnnotation: "true"},
-		Short:       "Add a comment to a PR thread",
-		Args:        cobra.ExactArgs(1),
+		Use: "comment <pr-id>",
+		Annotations: map[string]string{
+			prIDCommandAnnotation: "true",
+			commandConstraintsAnnotation: strings.Join([]string{
+				"Requires `--text` or `--text-file` (mutually exclusive; rejects blank paths and blank bodies).",
+				"Requires `--pr-level`, `--thread <thread-id>`, or `--file` with `--line-start` > 0.",
+				"`--pr-level` cannot be combined with `--file`, `--line-start`, `--line-end`, or `--side`.",
+				"`--side` accepts `" + commentSideValues + "` (defaults to `new`).",
+				"Optional head flags (`--basis` or both `--source-head` and `--base-head`, mutually exclusive) override live heads and must be full 40-character lowercase commit SHAs.",
+				"Allowed on open, merged, and closed PRs (post-closure comments carry `post_closure: true`); refuses legacy records.",
+			}, "\n"),
+		},
+		Short: "Add a comment to a PR thread",
+		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			body, err := resolveCommentText(cmd, text, textFile)
 			if err != nil {
@@ -594,29 +670,45 @@ func newCommentCmd() *cobra.Command {
 }
 
 func newThreadStatusCmd(verb string, status model.ThreadStatus) *cobra.Command {
-	return &cobra.Command{Annotations: map[string]string{prIDCommandAnnotation: "true"}, Use: verb + " <pr-id> <thread-id>", Short: strings.ToUpper(verb[:1]) + verb[1:] + " a PR comment thread", Args: cobra.ExactArgs(2), RunE: func(cmd *cobra.Command, args []string) error {
-		svc, err := app.NewService(".")
-		if err != nil {
-			return err
-		}
-		pr, _, err := svc.SetThreadStatus(args[0], args[1], status)
-		if err != nil {
-			return err
-		}
-		label := strings.ToUpper(verb[:1]) + verb[1:]
-		cmd.Printf("%s thread %s on PR %s\n", label, args[1], shortID(pr.ID))
-		return nil
-	}}
+	return &cobra.Command{
+		Annotations: map[string]string{
+			prIDCommandAnnotation:        "true",
+			commandConstraintsAnnotation: "Refuses unknown PR or thread IDs and legacy (schema-absent) records.",
+		},
+		Use:   verb + " <pr-id> <thread-id>",
+		Short: strings.ToUpper(verb[:1]) + verb[1:] + " a PR comment thread",
+		Args:  cobra.ExactArgs(2),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			svc, err := app.NewService(".")
+			if err != nil {
+				return err
+			}
+			pr, _, err := svc.SetThreadStatus(args[0], args[1], status)
+			if err != nil {
+				return err
+			}
+			label := strings.ToUpper(verb[:1]) + verb[1:]
+			cmd.Printf("%s thread %s on PR %s\n", label, args[1], shortID(pr.ID))
+			return nil
+		},
+	}
 }
 
 func newRejectCmd() *cobra.Command {
 	var flags expectedHeadFlags
 	cmd := &cobra.Command{
-		Use:         "reject <pr-id>",
-		Annotations: map[string]string{prIDCommandAnnotation: "true"},
-		Aliases:     []string{"request-changes"},
-		Short:       "Record a rejected review event",
-		Args:        cobra.ExactArgs(1),
+		Use: "reject <pr-id>",
+		Annotations: map[string]string{
+			prIDCommandAnnotation: "true",
+			commandConstraintsAnnotation: strings.Join([]string{
+				"Requires either `--basis <source-head>:<base-head>` or both `--source-head` and `--base-head` (cannot combine `--basis` with the individual head flags).",
+				"Both head IDs must be full 40-character lowercase hexadecimal commit SHAs pointing to existing commits.",
+				"Allows branch drift; refuses tag loss or drift, terminal (merged or closed) records, and legacy records.",
+			}, "\n"),
+		},
+		Aliases: []string{"request-changes"},
+		Short:   "Record a rejected review event",
+		Args:    cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			svc, err := app.NewService(".")
 			if err != nil {
@@ -645,10 +737,17 @@ func newMergeCmd() *cobra.Command {
 	var cleanup bool
 
 	cmd := &cobra.Command{
-		Use:         "merge <pr-id>",
-		Annotations: map[string]string{prIDCommandAnnotation: "true"},
-		Short:       "Merge an eligible PR into its base branch",
-		Args:        cobra.ExactArgs(1),
+		Use: "merge <pr-id>",
+		Annotations: map[string]string{
+			prIDCommandAnnotation: "true",
+			commandConstraintsAnnotation: strings.Join([]string{
+				"Requires a latest accepted review event, unchanged live source and base heads, strict fast-forward ancestry, and no multiple or dirty base worktrees.",
+				"Refuses tag bases (including with `--cleanup`), terminal records, and legacy records.",
+				"If a post-merge base-worktree refresh or `--cleanup` fails after the ref transaction succeeds, exits `1` and prints a repair command while keeping the completed merge.",
+			}, "\n"),
+		},
+		Short: "Merge an eligible PR into its base branch",
+		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			svc, err := app.NewService(".")
 			if err != nil {
@@ -685,18 +784,33 @@ func printMergeSuccess(cmd *cobra.Command, pr model.PR2, ref string, cleanup boo
 func newCloseCmd() *cobra.Command {
 	var reason, destination, supersededBy, note string
 	var commits, patchIDs []string
-	cmd := &cobra.Command{Annotations: map[string]string{prIDCommandAnnotation: "true"}, Use: "close <pr-id>", Short: "Close an open PR", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
-		svc, err := app.NewService(".")
-		if err != nil {
-			return err
-		}
-		pr, ref, err := svc.ClosePR(args[0], app.ClosePRRequest{Reason: model.ClosureReason(reason), Destination: destination, Commits: commits, PatchIDs: patchIDs, SupersededBy: supersededBy, Note: note})
-		if err != nil {
-			return err
-		}
-		cmd.Printf("Closed PR %s as %s at %s\n", shortID(pr.ID), pr.Closure.Reason, ref)
-		return nil
-	}}
+	cmd := &cobra.Command{
+		Annotations: map[string]string{
+			prIDCommandAnnotation: "true",
+			commandConstraintsAnnotation: strings.Join([]string{
+				"Requires `--reason` (`" + closureReasonValues + "`).",
+				"`integrated` requires `--destination` and at least one `--commit` (40-character lowercase hex SHA) or `--patch-id`; refuses `--superseded-by`.",
+				"`superseded` requires `--superseded-by <pr-id>` naming another existing branch-based PR; refuses `--destination`, `--commit`, and `--patch-id`.",
+				"`abandoned` refuses `--destination`, `--commit`, `--patch-id`, and `--superseded-by`.",
+				"Refuses terminal (merged or closed) records and legacy records.",
+			}, "\n"),
+		},
+		Use:   "close <pr-id>",
+		Short: "Close an open PR",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			svc, err := app.NewService(".")
+			if err != nil {
+				return err
+			}
+			pr, ref, err := svc.ClosePR(args[0], app.ClosePRRequest{Reason: model.ClosureReason(reason), Destination: destination, Commits: commits, PatchIDs: patchIDs, SupersededBy: supersededBy, Note: note})
+			if err != nil {
+				return err
+			}
+			cmd.Printf("Closed PR %s as %s at %s\n", shortID(pr.ID), pr.Closure.Reason, ref)
+			return nil
+		},
+	}
 	cmd.Flags().StringVar(&reason, "reason", "", "Closure reason: integrated|superseded|abandoned")
 	cmd.Flags().StringVar(&destination, "destination", "", "Destination branch for integrated closure")
 	cmd.Flags().StringSliceVar(&commits, "commit", nil, "Resulting commit SHA for integrated closure (repeatable)")
@@ -709,12 +823,19 @@ func newCloseCmd() *cobra.Command {
 
 func newExportCmd() *cobra.Command {
 	return &cobra.Command{
-		Use:         "export <pr-id>",
-		Annotations: map[string]string{prIDCommandAnnotation: "true"},
-		Short:       "Export a PR review record and its history as Markdown",
-		Long:        "Write a self-contained Markdown export of a PR review record—title, description, source and base identity, review events, comment threads, closure evidence, and metadata history—to standard output without local machine paths. Works on records fetched from a remote without a local source worktree.",
-		Example:     "  gitpr export 01J...\n  gitpr export 01J... > review.md",
-		Args:        cobra.ExactArgs(1),
+		Use: "export <pr-id>",
+		Annotations: map[string]string{
+			prIDCommandAnnotation: "true",
+			commandConstraintsAnnotation: strings.Join([]string{
+				"Reads only `refs/gitpr/` metadata; works in clones without a source worktree and in bare repositories.",
+				"Omits stored local machine paths (`source_worktree_path` and `repository_root`).",
+				"Refuses legacy (schema-absent) records.",
+			}, "\n"),
+		},
+		Short:   "Export a PR review record and its history as Markdown",
+		Long:    "Write a self-contained Markdown export of a PR review record—title, description, source and base identity, review events, comment threads, closure evidence, and metadata history—to standard output without local machine paths. Works on records fetched from a remote without a local source worktree.",
+		Example: "  gitpr export 01J...\n  gitpr export 01J... > review.md",
+		Args:    cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			svc, err := app.NewReadOnlyService(".")
 			if err != nil {
@@ -732,26 +853,39 @@ func newExportCmd() *cobra.Command {
 
 func newDeleteCmd() *cobra.Command {
 	var force bool
-	cmd := &cobra.Command{Annotations: map[string]string{prIDCommandAnnotation: "true"}, Use: "delete <pr-id>", Short: "Delete a PR record and all retained refs", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
-		svc, err := app.NewService(".")
-		if err != nil {
-			return err
-		}
-		if !force {
-			summary, err := svc.DeleteRecordSummary(args[0])
+	cmd := &cobra.Command{
+		Annotations: map[string]string{
+			prIDCommandAnnotation: "true",
+			commandConstraintsAnnotation: strings.Join([]string{
+				"Without `--force`, prints a preview warning and exits `1` without deleting anything.",
+				"With `--force`, removes metadata, indexes, and retained refs permanently (pinned commits may become collectable by Git).",
+				"Refuses legacy (schema-absent) records.",
+			}, "\n"),
+		},
+		Use:   "delete <pr-id>",
+		Short: "Delete a PR record and all retained refs",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			svc, err := app.NewService(".")
 			if err != nil {
 				return err
 			}
-			cmd.Printf("Would delete PR %s (state: %s, events: %d, threads: %d).\n", summary.ID, summary.State, summary.EventCount, summary.ThreadCount)
-			cmd.Println("Warning: pinned review commits may become collectable. Re-run with --force to delete.")
-			return errors.New("refusing to delete without --force")
-		}
-		if err := svc.DeleteRecord(args[0]); err != nil {
-			return err
-		}
-		cmd.Printf("Deleted PR %s\n", shortID(args[0]))
-		return nil
-	}}
+			if !force {
+				summary, err := svc.DeleteRecordSummary(args[0])
+				if err != nil {
+					return err
+				}
+				cmd.Printf("Would delete PR %s (state: %s, events: %d, threads: %d).\n", summary.ID, summary.State, summary.EventCount, summary.ThreadCount)
+				cmd.Println("Warning: pinned review commits may become collectable. Re-run with --force to delete.")
+				return errors.New("refusing to delete without --force")
+			}
+			if err := svc.DeleteRecord(args[0]); err != nil {
+				return err
+			}
+			cmd.Printf("Deleted PR %s\n", shortID(args[0]))
+			return nil
+		},
+	}
 	cmd.Flags().BoolVar(&force, "force", false, "Permanently delete the record and retained refs")
 	return cmd
 }
@@ -765,10 +899,16 @@ func newDebugCmd() *cobra.Command {
 	}
 
 	exportCmd := &cobra.Command{
-		Use:         "export <pr-id>",
-		Annotations: map[string]string{prIDCommandAnnotation: "true"},
-		Short:       "Export a PR metadata ref tree to a local directory",
-		Args:        cobra.ExactArgs(1),
+		Use: "export <pr-id>",
+		Annotations: map[string]string{
+			prIDCommandAnnotation: "true",
+			commandConstraintsAnnotation: strings.Join([]string{
+				"Requires `--to <directory>` (exits `1` with `--to is required` when omitted or blank).",
+				"Refuses legacy (schema-absent) records.",
+			}, "\n"),
+		},
+		Short: "Export a PR metadata ref tree to a local directory",
+		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if strings.TrimSpace(targetDir) == "" {
 				return errors.New("--to is required")
@@ -789,6 +929,7 @@ func newDebugCmd() *cobra.Command {
 	}
 
 	exportCmd.Flags().StringVar(&targetDir, "to", "", "Destination directory")
+	_ = exportCmd.Flags().SetAnnotation("to", requiredFlagAnnotation, []string{"true"})
 	cmd.AddCommand(exportCmd)
 
 	return cmd

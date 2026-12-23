@@ -1,6 +1,6 @@
 # gitpr
 
-`gitpr` is a local Go CLI and TUI for reviewing Git worktree branches as lightweight pull requests. Review metadata, review-event commit pins, thread-anchor pins and state indexes live under `refs/gitpr/`, so linked worktrees and clones share the same records without a server or working-tree state directory.
+`gitpr` is a local Go CLI and TUI for reviewing Git worktree branches as lightweight pull requests. Review metadata, review-event commit pins, thread-anchor pins and state indexes live under `refs/gitpr/`, so every linked worktree of a repository shares the same records without a server or working-tree state directory; separate clones see records after explicitly fetching `refs/gitpr/` refs (see [Export a review record as Markdown](docs/user/export-review-record.md)).
 
 ## Why this exists
 

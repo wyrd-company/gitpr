@@ -12,23 +12,24 @@ In the recording, a developer commits a change in a linked feature worktree, ope
 
 ## 1. Create a disposable repository and feature worktree
 
-We start with a clean temporary directory containing a `main` branch and a linked feature worktree. Make sure `gitpr` is installed first (see [Installation](install.md)).
+We start by allocating a fresh temporary directory containing a `main` branch and a linked feature worktree. Make sure `git` and `gitpr` are on your `PATH` first (see [Installation](install.md)).
 
 ```sh
-mkdir -p /tmp/gitpr-tutorial/main
-cd /tmp/gitpr-tutorial/main
+TUTORIAL_DIR=$(mktemp -d)
+mkdir -p "$TUTORIAL_DIR/main"
+cd "$TUTORIAL_DIR/main"
 git init -b main
 printf "recipe app\n" > notes.txt
 git add notes.txt
 git commit -m "Initial notes"
-git worktree add -b feature/prep-step ../feature
-cd ../feature
+git worktree add -b feature/prep-step "$TUTORIAL_DIR/feature"
+cd "$TUTORIAL_DIR/feature"
 printf "Step: preheat oven\n" >> notes.txt
 git add notes.txt
 git commit -m "Add prep step"
 ```
 
-We now have `main` at the initial commit and `feature/prep-step` one commit ahead in `/tmp/gitpr-tutorial/feature`.
+We now have `main` at the initial commit and `feature/prep-step` one commit ahead in `"$TUTORIAL_DIR/feature"`.
 
 ## 2. Create the review record
 
@@ -51,14 +52,15 @@ PR_ID=$(gitpr list | awk 'NR==2 {print $1}')
 echo "$PR_ID"
 ```
 
-`gitpr` stores the record under `refs/gitpr/` inside the Git repository, so both worktrees see it immediately. See [Overview](overview.md) for how ref storage works.
+`gitpr` stores the record under `refs/gitpr/` inside the Git repository, so every linked worktree of that repository sees it immediately. See [Overview](overview.md) for how ref storage works.
 
 ## 3. Inspect the live review basis
 
-Now we run `gitpr review` to see the live source head, base head, merge base and unified diff:
+Now we run `gitpr review` and save its output so our approval later names the exact commits we actually inspected:
 
 ```sh
-gitpr review "$PR_ID"
+REVIEW=$(gitpr review "$PR_ID")
+printf '%s\n' "$REVIEW"
 ```
 
 Expected output (hashes vary):
@@ -82,7 +84,7 @@ diff:
 verdict_hint: gitpr approve 01J... --source-head <source-sha> --base-head <base-sha>
 ```
 
-Notice `verdict_hint`: every verdict names the exact 40-character source and base commit IDs we just inspected.
+Notice `verdict_hint`: every verdict names the exact 40-character source and base commit IDs reported by this review.
 
 ## 4. Leave and resolve a comment thread
 
@@ -113,11 +115,11 @@ Resolve thread 01J... on PR 01J...
 
 ## 5. Approve the exact reviewed heads
 
-Next we record an accepted review event using the exact source and base commit IDs reported by `gitpr review`:
+Next we extract `source_head_sha` and `base_head_sha` from the saved `$REVIEW` output—not from the live branch tips—and pass that pair to `gitpr approve`. If either branch moved after step 3, `gitpr approve` refuses until we review again:
 
 ```sh
-SRC=$(git rev-parse refs/heads/feature/prep-step)
-BASE=$(git rev-parse refs/heads/main)
+SRC=$(printf '%s\n' "$REVIEW" | awk -F': ' '/source_head_sha:/ {print $2; exit}')
+BASE=$(printf '%s\n' "$REVIEW" | awk -F': ' '/base_head_sha:/ {print $2; exit}')
 gitpr approve "$PR_ID" --basis "$SRC:$BASE"
 ```
 
@@ -134,7 +136,7 @@ Approval writes an immutable review event without changing `main`.
 Now we switch to the `main` worktree and merge the approved pull request:
 
 ```sh
-cd /tmp/gitpr-tutorial/main
+cd "$TUTORIAL_DIR/main"
 gitpr merge "$PR_ID"
 ```
 
@@ -145,7 +147,7 @@ Merged PR 01J... into main at refs/gitpr/pr/01J.../meta
 Source worktree kept.
 ```
 
-Confirm that `main` fast-forwarded to the feature commit and that the record is retained in `merged` state:
+Confirm that `main` fast-forwarded to the reviewed feature commit and that the record is retained in `merged` state:
 
 ```sh
 gitpr list --state merged
@@ -162,10 +164,11 @@ gitpr export "$PR_ID"
 
 The output contains the title, description, source and base branches, the accepted review event with its full commit SHAs and timestamp, the resolved comment thread with its anchor and a chronological record history, with no local machine paths.
 
-Remove the disposable directory when finished:
+Leave the temporary directory before removing only the directory we allocated:
 
 ```sh
-rm -rf /tmp/gitpr-tutorial
+cd /
+rm -rf "$TUTORIAL_DIR"
 ```
 
 ## What we built and where to go next

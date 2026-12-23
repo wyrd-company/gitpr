@@ -5,7 +5,11 @@ order: 2
 install: true
 ---
 
-`gitpr` is a single Go binary with no runtime dependencies. Choose one of the install methods below, then verify the binary on your `PATH`.
+`gitpr` is a single Go binary that invokes the `git` CLI at runtime. Install Git and ensure `git` is available on your `PATH`, then choose one of the `gitpr` install methods below.
+
+## Prerequisites
+
+- [Git](https://git-scm.com/) installed and available on your `PATH`.
 
 ## Homebrew
 
@@ -72,8 +76,9 @@ go build -o ./bin/gitpr ./cmd/gitpr
 
 ## Verify
 
-Check that `gitpr` runs and prints its version:
+Check that both `git` and `gitpr` run on your `PATH`:
 
 ```sh
+git --version
 gitpr --version
 ```
