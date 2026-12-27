@@ -32,6 +32,7 @@ jobs:
       contents: write # GitHub lists draft releases only to callers with push access.
     outputs:
       target: ${{ steps.select.outputs.target }}
+      kind: ${{ steps.select.outputs.kind }}
       version: ${{ steps.select.outputs.version }}
       archives: ${{ steps.select.outputs.archives }}
       staging-tag: ${{ steps.describe.outputs.staging-tag }}
@@ -61,7 +62,8 @@ jobs:
           version="$(jq -er --arg unit "$unit" '.[$unit]' <<<"$VERSIONS")"
           archives=false
           files='[]'
-          case "$target" in
+          kind="$(jq -er '.kind' <<<"$settings")"
+          case "$kind" in
             github-release) archives=true ;;
             homebrew)
               files="$(jq -c '[.consumer_path.path | split("/") | last]' <<<"$settings")"
@@ -76,6 +78,7 @@ jobs:
           esac
           {
             echo "target=$target"
+            echo "kind=$kind"
             echo "version=$version"
             echo "files=$files"
             echo "archives=$archives"
@@ -155,6 +158,11 @@ jobs:
           ARCHIVE: ${{ matrix.archive }}
           VERSION: ${{ needs.download.outputs.version }}
         run: bash .github/actions/intentional-release/builds/extract.sh "$RUNNER_TEMP/staged/github-release/${ARCHIVE//\{version\}/$VERSION}" "$RUNNER_TEMP/archive"
+      - name: Check Windows runtime imports
+        if: matrix.archive != ''
+        uses: ./.github/actions/intentional-release/windows-imports
+        with:
+          archive-directory: ${{ runner.temp }}/archive
       - name: Install and test the staged build
         uses: "./.github/actions/smoke-release"
         with:
